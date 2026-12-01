@@ -635,7 +635,10 @@ describe("distributeOrder with refunds", () => {
     expect(byTx.get("yt-refund")!.items.map((i) => i.productId)).toEqual(["C"]);
   });
 
-  it("pure-refund order with purchase charge: fails purchase with a specific reason", () => {
+  it("fully refunded order: the purchase charge still allocates across every item", () => {
+    // The purchase bought these items before they came back; the refund charge
+    // is attributed separately when it posts. Regression for a single-item
+    // order returned before its refund reached YNAB ("Couldn't read order").
     const items = [
       { ...mkItem("A", 1000), refundedAmountCents: 1000 },
       { ...mkItem("B", 1500), refundedAmountCents: 1500 },
@@ -652,9 +655,34 @@ describe("distributeOrder with refunds", () => {
       isRefund: false,
     };
     const result = distributeOrder(order, [purchase]);
-    expect(result.allocated).toEqual([]);
-    expect(result.failures).toHaveLength(1);
-    expect(result.failures[0]!.reason).toMatch(/refunded/i);
+    expect(result.failures).toEqual([]);
+    expect(result.allocated).toHaveLength(1);
+    expect(result.allocated[0]!.items.map((i) => [i.productId, i.allocatedCents])).toEqual([
+      ["A", 1000],
+      ["B", 1500],
+    ]);
+  });
+
+  it("fully refunded order: purchase and refund charges in one batch both allocate", () => {
+    const items = [{ ...mkItem("A", 4961), refundedAmountCents: 4961 }];
+    const order: ScrapedOrder = {
+      ...mkOrder(items),
+      refund: { itemCents: 4961, taxCents: 0, totalCents: 4961 },
+    };
+    const purchase: YnabCharge = {
+      ynabTransactionId: "yt-purchase",
+      date: "2026-11-29",
+      amountCents: 4961,
+      payeeName: "Amazon",
+      isRefund: false,
+    };
+    const refund: YnabCharge = { ...purchase, ynabTransactionId: "yt-refund", date: "2026-12-03", isRefund: true };
+    const result = distributeOrder(order, [purchase, refund]);
+    expect(result.failures).toEqual([]);
+    expect(result.allocated.map((a) => [a.ynabTransactionId, a.items[0]!.allocatedCents])).toEqual([
+      ["yt-refund", 4961],
+      ["yt-purchase", 4961],
+    ]);
   });
 
   it("multiple sequential refunds: each consumes its matched items from the pool", () => {

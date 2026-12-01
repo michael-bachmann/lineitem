@@ -100,6 +100,26 @@ describe("amazonAdapter.scrapeMatchedOrders", () => {
     expect(res.blocked?.charges).toEqual([c]);
   });
 
+  it("matches a purchase charge when the same order also lists its full refund", async () => {
+    const c = charge({ amountCents: 634, date: "2026-11-22" });
+    queueResults(
+      {
+        pageKind: "transactions",
+        fingerprint: "p1",
+        hasNext: false,
+        transactions: [
+          { ...txRow("111-A", { amountCents: 634, date: "2026-11-26" }), isRefund: true },
+          txRow("111-A", { amountCents: 634, date: "2026-11-22" }),
+        ],
+      },
+      { pageKind: "order-summary", orderId: "111-A", subtotalCents: 634, items: [item()], refund: null },
+    );
+    const res = await amazonAdapter.scrapeMatchedOrders([c]);
+    expect(res.matched).toHaveLength(1);
+    expect(res.matched[0]!.charges).toEqual([c]);
+    expect(res.unmatched).toEqual([]);
+  });
+
   it("reports a charge with no order-linked row as unmatched (no_match)", async () => {
     const c = charge({ amountCents: 9999 }); // no row matches this amount
     queueResults({

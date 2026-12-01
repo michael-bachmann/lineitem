@@ -682,20 +682,14 @@ function allocatePurchaseCharges(
 ): ChargeOutcome[] {
   if (charges.length === 0) return [];
 
-  const nonRefundedItems = order.items.filter(
-    (it) => it.refundedAmountCents === 0,
-  );
-
-  // All items refunded — can happen with split tx where everything came back.
-  // assignItemsToCharges would also fail here, but with a confusing reason.
-  if (nonRefundedItems.length === 0) {
-    return charges.map((c) =>
-      failed(
-        c,
-        "All items in this order have been refunded — purchase charge has nothing to allocate to.",
-      ),
-    );
-  }
+  // Refunded items are assumed to have been billed on a charge that isn't in
+  // this batch (a returned shipment of a multi-shipment order), so they're kept
+  // out of the purchase pool. When EVERY item is refunded that assumption can't
+  // hold — the purchase charge is what bought them before they came back — so
+  // the whole order is the pool. The refund charge gets its own attribution via
+  // the refund path when it posts.
+  const unrefundedItems = order.items.filter((it) => it.refundedAmountCents === 0);
+  const nonRefundedItems = unrefundedItems.length > 0 ? unrefundedItems : order.items;
 
   const itemSubtotals = nonRefundedItems.map(
     (it) => it.unitPriceCents * it.quantity,
