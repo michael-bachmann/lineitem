@@ -93,6 +93,27 @@ describe("assignByAmountAndDate", () => {
     expect(assignByAmountAndDate([c("2026-06-08", 0)], [c("2026-06-07", 0)])).toEqual([0]);
   });
 
+  it("pairs a purchase charge with the purchase row, not the same-amount refund row", () => {
+    // A $6.34 purchase refunded in full: Amazon lists a charge row and a refund
+    // row of the same amount under one order. The lone purchase charge must
+    // still match the charge row.
+    const charges = [{ date: "2026-11-22", amountCents: 634, isRefund: false }];
+    const cands = [
+      { date: "2026-11-22", amountCents: 634, isRefund: false },
+      { date: "2026-11-26", amountCents: 634, isRefund: true },
+    ];
+    expect(assignByAmountAndDate(charges, cands)).toEqual([0]);
+  });
+
+  it("pairs a refund charge with the refund row, not the same-amount purchase row", () => {
+    const charges = [{ date: "2026-11-26", amountCents: 634, isRefund: true }];
+    const cands = [
+      { date: "2026-11-22", amountCents: 634, isRefund: false },
+      { date: "2026-11-26", amountCents: 634, isRefund: true },
+    ];
+    expect(assignByAmountAndDate(charges, cands)).toEqual([1]);
+  });
+
   it("matches a negative (refund) amount", () => {
     expect(assignByAmountAndDate([c("2026-06-08", -500)], [c("2026-06-07", -500)])).toEqual([0]);
   });

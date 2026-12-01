@@ -38,22 +38,25 @@ export function matchByAmountAndDate<T extends { date: string; amountCents: numb
  * allocations are exhaustive and correct. A group is left entirely unmatched
  * when the counts differ (a genuine guess) or any date-ordered pair falls
  * outside the ±3-day window (not a clean 1:1 set).
+ *
+ * Purchases and refunds are grouped apart (`isRefund`, absent = purchase): a
+ * purchase later refunded in full lists two rows of the same amount under one
+ * order, and lumping them together would make a lone purchase charge see two
+ * candidates — an unequal count — and go unmatched.
  */
 export function assignByAmountAndDate(
-  charges: { date: string; amountCents: number }[],
-  candidates: { date: string; amountCents: number }[],
+  charges: Assignable[],
+  candidates: Assignable[],
 ): (number | null)[] {
-  // Group charge and candidate indices by exact amount (same key on both sides),
-  // pair each amount's group 1:1, then scatter the accepted pairs back onto a
-  // charge-aligned result. Group iteration order doesn't matter — every charge
-  // belongs to exactly one amount, so the pairs are disjoint.
-  const candIdxByAmount = groupBy(indicesOf(candidates), (j) => candidates[j]!.amountCents);
-  const chargeIdxByAmount = groupBy(indicesOf(charges), (i) => charges[i]!.amountCents);
+  // Group charge and candidate indices by exact amount and refund sign (same key
+  // on both sides), pair each group 1:1, then scatter the accepted pairs back
+  // onto a charge-aligned result. Group iteration order doesn't matter — every
+  // charge belongs to exactly one group, so the pairs are disjoint.
+  const candIdxByKey = groupBy(indicesOf(candidates), (j) => groupKey(candidates[j]!));
+  const chargeIdxByKey = groupBy(indicesOf(charges), (i) => groupKey(charges[i]!));
 
-  const pairs = Object.entries(chargeIdxByAmount).flatMap(([amount, chargeIdxs]) =>
-    // Object.entries stringifies the numeric amount key; convert back to look up
-    // the candidate group keyed by the same amount.
-    cleanPairs(chargeIdxs, candIdxByAmount[Number(amount)] ?? [], charges, candidates),
+  const pairs = Object.entries(chargeIdxByKey).flatMap(([key, chargeIdxs]) =>
+    cleanPairs(chargeIdxs, candIdxByKey[key] ?? [], charges, candidates),
   );
 
   const candByCharge = new Map(pairs);
@@ -61,6 +64,14 @@ export function assignByAmountAndDate(
 }
 
 const indicesOf = (xs: readonly unknown[]): number[] => xs.map((_, i) => i);
+
+interface Assignable {
+  date: string;
+  amountCents: number;
+  isRefund?: boolean;
+}
+
+const groupKey = (x: Assignable): string => `${x.amountCents}:${x.isRefund ?? false}`;
 
 /**
  * Pair an amount group's charge indices to its candidate indices 1:1 in date
