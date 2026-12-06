@@ -9,6 +9,18 @@ import { Icon } from "@lineitem/ui";
  * be pruned freely.
  */
 export const WHATS_NEW: Record<string, ReactNode[]> = {
+  "1.4.2": [
+    <>
+      When Target asks you to{" "}
+      <b className="font-semibold text-text">confirm you&apos;re not a bot</b>, lineitem now stops
+      and tells you, so you can finish the check and sync again.
+    </>,
+    <>Target orders are now read at a gentler pace, so Target syncs take a little longer.</>,
+    <>
+      Amazon purchases later refunded in full now match and split, and long transaction lists read
+      more reliably.
+    </>,
+  ],
   "1.4.1": [
     <>
       Amazon syncing works again with Amazon&apos;s{" "}
