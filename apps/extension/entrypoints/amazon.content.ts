@@ -60,8 +60,12 @@ async function describe(): Promise<void> {
 
     case "transactions": {
       // The list renders asynchronously after load; wait for rows before reading
-      // so we never report an empty page and skip real transactions.
+      // so we never report an empty page and skip real transactions. The first
+      // row arrives before the rest, so also let the batch settle: a read taken
+      // mid-render parses only the filled rows, and the row mark below counts the
+      // rest as already reported (a live sync read 10 of 20 that way).
       await waitForElement(`${SELECTORS.transactionRow}, ${SELECTORS.legacyLineItem}`);
+      await waitForQuietDom({ quietMs: 400, timeoutMs: 4_000 });
       const { transactions, rowCount } = readTransactions(document);
       // A (re-)describe is a fresh read of the whole list, so start the mark over.
       reportedRows = rowCount;
@@ -147,6 +151,14 @@ async function scrollForMoreRows(): Promise<boolean> {
   const rowCount = () => document.querySelectorAll(SELECTORS.transactionRow).length;
   const before = rowCount();
   for (let attempt = 0; attempt < 2; attempt++) {
+    // A retry first backs away from the bottom: the load sentinel is an
+    // intersection trigger, and one already in view won't fire again until it
+    // leaves and re-enters the viewport. (A live sync stopped at 20 rows when
+    // the first scroll-to-bottom loaded nothing.)
+    if (attempt > 0) {
+      window.scrollBy(0, -800);
+      await new Promise((r) => setTimeout(r, 300));
+    }
     // The page scrolls, or a nested container does (scrollIntoView reaches it);
     // the window scroll also clears any footer/sentinel below the last row.
     Array.from(document.querySelectorAll(SELECTORS.transactionRow)).at(-1)?.scrollIntoView({ block: "end" });
