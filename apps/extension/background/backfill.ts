@@ -202,7 +202,7 @@ interface RetailerTotals {
   itemsWritten: number;
   /** The retailer hit a sign-in wall this run (its orders were unreadable). */
   blocked?: RetailerBlockReason;
-  /** For a `step_up` block: the gated page to open (see RetailerBlock.url). */
+  /** For a `step_up` / `bot_check` block: the page to open (see RetailerBlock.url). */
   blockedUrl?: string;
 }
 

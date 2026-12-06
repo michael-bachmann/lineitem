@@ -25,6 +25,10 @@ export const StepUp: Story = {
   args: { blocked: [{ retailer: "target", reason: "step_up", count: 2 }] },
 };
 
+export const BotCheck: Story = {
+  args: { blocked: [{ retailer: "target", reason: "bot_check", count: 2 }] },
+};
+
 export const Both: Story = {
   args: {
     blocked: [

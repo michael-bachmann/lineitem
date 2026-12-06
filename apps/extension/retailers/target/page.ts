@@ -12,9 +12,14 @@ import { isLoginUrl } from "./selectors";
  *
  * `login` is reported for any sign-in / step-up page, so a step-up hit mid-walk
  * (the case that used to hang LOAD_MORE) surfaces as an ordinary result.
+ *
+ * `bot-check` is reported, from any page, when Target's "Press & hold" bot
+ * check is showing instead of the page's content — the adapter stops the walk
+ * there and leaves the check on screen for the user.
  */
 export type TargetPageResult =
   | { pageKind: "login" }
+  | { pageKind: "bot-check" }
   | {
       pageKind: "orders";
       orders: RawTargetOrder[];

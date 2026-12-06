@@ -207,8 +207,8 @@ export interface BackfillRetailerProgress {
    *  be read at all, so its low match count means "sign in", not "won't match".
    *  Drives a sign-in prompt on the done card instead of the generic copy. */
   blocked?: RetailerBlockReason;
-  /** For `step_up`: the gated page to open so the challenge actually appears
-   *  (see RetailerBlock.url). */
+  /** For `step_up` / `bot_check`: the page to open so the challenge actually
+   *  appears (see RetailerBlock.url). */
   blockedUrl?: string;
 }
 
@@ -400,18 +400,21 @@ export interface RetailerAdapter {
   }>;
 }
 
-/** Why a scrape is blocked on a user sign-in action. `signed_out`: the session
- *  isn't authenticated at all. `step_up`: authenticated, but the retailer forced
- *  a fresh sign-in to view a gated page mid-walk (Target invoices). */
-export type RetailerBlockReason = "signed_out" | "step_up";
+/** Why a scrape is blocked on a user action in the retailer's tab.
+ *  `signed_out`: the session isn't authenticated at all. `step_up`:
+ *  authenticated, but the retailer forced a fresh sign-in to view a gated page
+ *  mid-walk (Target invoices). `bot_check`: the retailer interrupted a page with
+ *  a "confirm you're human" check (Target's "Press & hold"). */
+export type RetailerBlockReason = "signed_out" | "step_up" | "bot_check";
 
-/** A sign-in wall a retailer scrape hit, plus the charges it left unreadable. */
+/** A wall a retailer scrape hit, plus the charges it left unreadable. */
 export interface RetailerBlock {
   reason: RetailerBlockReason;
   charges: YnabCharge[];
-  /** For `step_up` only: the gated page (e.g. a Target invoices URL) whose load
+  /** For `step_up`: the gated page (e.g. a Target invoices URL) whose load
    *  triggered the challenge. Open THIS to drop the user on the re-auth prompt —
    *  the orders list renders at the soft tier and would look already signed in.
+   *  For `bot_check`: the page that showed the check.
    *  Unset for `signed_out` (the orders list itself redirects to login). */
   url?: string;
 }
@@ -422,8 +425,8 @@ export interface BlockedRetailer {
   reason: RetailerBlockReason;
   /** How many charges this block left unreadable. */
   count: number;
-  /** For `step_up`: the gated page to open so the challenge actually appears
-   *  (see RetailerBlock.url). */
+  /** For `step_up` / `bot_check`: the page to open so the challenge actually
+   *  appears (see RetailerBlock.url). */
   url?: string;
 }
 

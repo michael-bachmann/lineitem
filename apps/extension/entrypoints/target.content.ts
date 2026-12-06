@@ -7,7 +7,7 @@ import {
   parseStoreOrdersFromDocument,
   parseStorePurchaseDetailFromDocument,
 } from "@/retailers/target/scraper";
-import { SELECTORS } from "@/retailers/target/selectors";
+import { SELECTORS, isBotCheckShowing } from "@/retailers/target/selectors";
 import {
   detectTargetPageKind,
   targetOrderIdFromUrl,
@@ -17,7 +17,7 @@ import {
   storeOrdersFingerprint,
   type TargetPageResult,
 } from "@/retailers/target/page";
-import { waitUntil, waitForElement, waitForQuietDom } from "@/lib/dom-wait";
+import { waitUntil, waitForQuietDom } from "@/lib/dom-wait";
 import { dlog } from "@/lib/debug";
 
 /** Actions the adapter triggers on the live page. Neither needs a reply: the
@@ -56,6 +56,14 @@ export default defineContentScript({
   },
 });
 
+/** Wait for this page's meaningful DOM. False when Target's "Press & hold" bot
+ *  check is showing instead — the content behind it never renders (or is
+ *  stale), so the caller reports the check rather than parse an empty page. */
+async function ready(selector: string): Promise<boolean> {
+  await waitUntil(() => isBotCheckShowing(document) || document.querySelector(selector));
+  return !isBotCheckShowing(document);
+}
+
 /** Detect the page, wait for its meaningful DOM, parse, and report one result. */
 async function describe(): Promise<void> {
   const href = window.location.href;
@@ -70,7 +78,7 @@ async function describe(): Promise<void> {
         // against online cards still mounted mid-tab-switch and report zero
         // in-store receipts. storeOrderCardLink's href pattern is unique to the
         // in-store list, so it can't resolve early like that.
-        await waitForElement(SELECTORS.storeOrderCardLink);
+        if (!(await ready(SELECTORS.storeOrderCardLink))) return post({ pageKind: "bot-check" });
         const orders = parseStoreOrdersFromDocument(document);
         return post({
           pageKind: "store-orders",
@@ -79,7 +87,7 @@ async function describe(): Promise<void> {
           fingerprint: storeOrdersFingerprint(orders),
         });
       }
-      await waitForElement(SELECTORS.orderCard);
+      if (!(await ready(SELECTORS.orderCard))) return post({ pageKind: "bot-check" });
       const orders = parseOrdersFromDocument(document);
       return post({
         pageKind: "orders",
@@ -90,7 +98,7 @@ async function describe(): Promise<void> {
     }
 
     case "invoices": {
-      await waitForElement(SELECTORS.invoiceRow);
+      if (!(await ready(SELECTORS.invoiceRow))) return post({ pageKind: "bot-check" });
       return post({
         pageKind: "invoices",
         orderId: targetOrderIdFromUrl(href),
@@ -99,7 +107,7 @@ async function describe(): Promise<void> {
     }
 
     case "invoice-detail": {
-      await waitForElement(SELECTORS.invoiceItemRow);
+      if (!(await ready(SELECTORS.invoiceItemRow))) return post({ pageKind: "bot-check" });
       return post({
         pageKind: "invoice-detail",
         orderId: targetOrderIdFromUrl(href),
@@ -109,7 +117,7 @@ async function describe(): Promise<void> {
     }
 
     case "order-images": {
-      await waitForElement(SELECTORS.orderItemTitle);
+      if (!(await ready(SELECTORS.orderItemTitle))) return post({ pageKind: "bot-check" });
       return post({
         pageKind: "order-images",
         orderId: targetOrderIdFromUrl(href),
@@ -118,7 +126,7 @@ async function describe(): Promise<void> {
     }
 
     case "store-purchase-detail": {
-      await waitForElement(SELECTORS.storeItemWrapper);
+      if (!(await ready(SELECTORS.storeItemWrapper))) return post({ pageKind: "bot-check" });
       return post({
         pageKind: "store-purchase-detail",
         receiptId: targetReceiptIdFromUrl(href),
@@ -143,8 +151,9 @@ async function describeStoreOrders(): Promise<void> {
   // but not yet hydrated, so a single click is silently swallowed. Re-click
   // each poll until the flip is actually observed. On timeout, fall through
   // and describe whatever shows — the adapter fails closed on the wrong kind.
+  // Never click while Target's bot check is showing; describe() reports it.
   await waitUntil(() => {
-    if (isStoreTabActive()) return true;
+    if (isStoreTabActive() || isBotCheckShowing(document)) return true;
     document.querySelector<HTMLElement>(SELECTORS.tabInstore)?.click();
     return false;
   }, { timeoutMs: 10_000, intervalMs: 500 });
@@ -161,7 +170,9 @@ async function describeStoreOrders(): Promise<void> {
  *  itself and the adapter's await resolves on that. */
 async function loadMore(): Promise<void> {
   const btn = loadMoreButton();
-  if (!btn) return describe(); // no more pages — re-describe shows hasMore:false
+  // No more pages — re-describe shows hasMore:false. Same when Target's bot
+  // check is showing: don't click under it, let describe() report it.
+  if (!btn || isBotCheckShowing(document)) return describe();
   // storeOrderCardLink, not storeOrderCard, for the same reason as describe()'s
   // wait above — its wrapper class is shared with the online list, so counting
   // it here could count online cards as in-store ones.
@@ -171,8 +182,10 @@ async function loadMore(): Promise<void> {
   // Wait for the append to actually land (generously — Firefox's append can lag
   // a few seconds), THEN let the list settle before reading. Reporting a stale
   // list because we gave up too early is what truncated the walk on slow runs.
+  // The click can bring up Target's bot check instead of rows — stop waiting
+  // then too, so describe() reports it while it's still on screen.
   const grew = await waitUntil(
-    () => document.querySelectorAll(cardSelector).length > before,
+    () => isBotCheckShowing(document) || document.querySelectorAll(cardSelector).length > before,
     { timeoutMs: 20_000 },
   );
   if (grew) await waitForQuietDom({ quietMs: 400, timeoutMs: 4_000 });

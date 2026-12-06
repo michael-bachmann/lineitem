@@ -1,5 +1,36 @@
-import { describe, expect, it } from "vitest";
-import { mapSeries } from "./async";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { jitteredDelay, mapSeries } from "./async";
+
+describe("jitteredDelay", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /** Milliseconds until the delay resolves, given what Math.random returns. */
+  async function waited(random: number): Promise<number> {
+    vi.spyOn(Math, "random").mockReturnValue(random);
+    const start = Date.now();
+    const done = jitteredDelay(1_000, 1_500).then(() => Date.now() - start);
+    await vi.runAllTimersAsync();
+    return done;
+  }
+
+  it("waits the base time plus a random share of the jitter", async () => {
+    expect(await waited(0.5)).toBe(1_750);
+  });
+
+  it("never waits less than the base time", async () => {
+    expect(await waited(0)).toBe(1_000);
+  });
+
+  it("stays under base + jitter", async () => {
+    expect(await waited(0.999)).toBeLessThan(2_500);
+  });
+});
 
 describe("mapSeries", () => {
   it("maps in order and passes the index", async () => {
