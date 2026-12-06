@@ -5,11 +5,15 @@ import { Button, Icon } from "@lineitem/ui";
 
 function title(b: BlockedRetailer): string {
   const name = retailerLabel(b.retailer);
+  if (b.reason === "bot_check") return `Complete ${name}’s quick verification`;
   return b.reason === "step_up" ? `Finish signing in to ${name}` : `Sign in to ${name}`;
 }
 
 function subtitle(b: BlockedRetailer): string {
   const charges = `${b.count} ${plural(b.count, { one: "charge", other: "charges" })}`;
+  if (b.reason === "bot_check") {
+    return `${retailerLabel(b.retailer)} paused to check you’re not a bot, so ${charges} couldn’t be read. Complete its “Press & hold” check, then tap Sync.`;
+  }
   return b.reason === "step_up"
     ? `${retailerLabel(b.retailer)} needs a quick re-sign-in to read ${charges}. Sign in, then tap Sync.`
     : `You’re signed out, so ${charges} couldn’t be read. Sign in, then tap Sync.`;
@@ -21,9 +25,10 @@ interface ResolutionCardProps {
 }
 
 /**
- * "Needs you" card above the queue: one row per retailer that hit a sign-in
- * wall (signed out, or a mid-walk step-up). Opening the retailer foregrounds its
- * tab; resume is the existing Sync button once the user has signed in.
+ * "Needs you" card above the queue: one row per retailer that hit a wall only
+ * the user can clear (signed out, a mid-walk step-up, or a bot check). Opening
+ * the retailer foregrounds its tab; resume is the existing Sync button once the
+ * user has cleared it.
  */
 export default function ResolutionCard({ blocked, onOpenRetailer }: ResolutionCardProps) {
   if (blocked.length === 0) return null;

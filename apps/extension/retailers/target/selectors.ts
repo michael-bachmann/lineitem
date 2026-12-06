@@ -40,6 +40,12 @@ export const SELECTORS = {
   // its own section, each with its own <h2> ("Purchased" / "Return complete")
   // and its own items — see parseStorePurchaseDetailFromDocument.
   storePackageSection: ".styles_packageCardItemsSection__wnwnv",
+
+  // Target's bot defense (HUMAN/PerimeterX) "Press & hold" check. Both markers
+  // are the ones its own sensor script tests for: the iframe it injects over
+  // the page when an API call is blocked, and the description meta of the
+  // full-page check served in place of a blocked page load.
+  botCheck: "#px-captcha-modal, meta[name='description'][content='px-captcha']",
 } as const;
 
 const BASE = "https://www.target.com";
@@ -58,6 +64,12 @@ export function orderDetailUrl(orderId: string): string {
 }
 export function storeOrderDetailUrl(receiptId: string): string {
   return `${BASE}/orders/stores/${encodeURIComponent(receiptId)}`;
+}
+
+/** Whether Target's "Press & hold" bot check is showing on this page. It can
+ *  interrupt any page, and the content behind it never renders (or is stale). */
+export function isBotCheckShowing(doc: Document): boolean {
+  return doc.querySelector(SELECTORS.botCheck) !== null;
 }
 
 /** Signed-out Target redirects /orders to /login?... — detect by path prefix. */

@@ -11,6 +11,10 @@ vi.mock("@/background/tabs", () => ({
   clearBufferedPageResult: vi.fn(),
 }));
 
+// The walk pauses between pages; stubbed so tests don't sit through the waits.
+const { jitteredDelay } = vi.hoisted(() => ({ jitteredDelay: vi.fn(async () => {}) }));
+vi.mock("@/lib/async", () => ({ jitteredDelay }));
+
 import {
   orderMightMatch, invoiceMightSplitMatch, storeReceiptMightTenderMatch, storeReceiptMightCoverReturn,
   readWithRetry, StepUpRequired, targetAdapter,
@@ -180,6 +184,98 @@ describe("targetAdapter.scrapeMatchedOrders (coordinator)", () => {
     expect(res.blocked?.reason).toBe("step_up");
     expect(res.blocked?.charges).toEqual([c]);
     expect(res.blocked?.url).toContain("/orders/O1/invoices");
+  });
+
+  it("pauses before every page load, Load more, and in-store tab switch instead of firing them back-to-back", async () => {
+    const order = { orderId: "O1", date: "2026-06-01", orderTotalCents: 5000 };
+    queueResults(
+      { pageKind: "orders", hasMore: true, fingerprint: "f1", orders: [order] }, // → Load more
+      { pageKind: "orders", hasMore: false, fingerprint: "f2", orders: [order] },
+      { pageKind: "invoices", orderId: "O1", invoices: [] }, // → no match, on to in-store
+      { pageKind: "orders", hasMore: false, fingerprint: "f2", orders: [order] }, // back on /orders
+      { pageKind: "store-orders", hasMore: false, fingerprint: "s", orders: [] },
+    );
+    await targetAdapter.scrapeMatchedOrders([charge({ amountCents: 1000, date: "2026-06-01" })]);
+
+    // Everything that makes Target load something, in the order it happened.
+    // (DESCRIBE only re-reads the page already on screen.)
+    const sends = vi.mocked(browser.tabs.sendMessage).mock;
+    const loads = [
+      ...vi.mocked(browser.tabs.update).mock.calls.map(([, props], i) => ({
+        what: (props as { url: string }).url,
+        at: vi.mocked(browser.tabs.update).mock.invocationCallOrder[i]!,
+      })),
+      ...sends.calls.map(([, message], i) => ({
+        what: (message as { type: string }).type,
+        at: sends.invocationCallOrder[i]!,
+      })),
+    ]
+      .filter((l) => l.what !== "DESCRIBE")
+      .sort((a, b) => a.at - b.at);
+    expect(loads.map((l) => l.what)).toEqual([
+      "LOAD_MORE",
+      "https://www.target.com/orders/O1/invoices",
+      "https://www.target.com/orders",
+      "DESCRIBE_STORE_ORDERS",
+    ]);
+
+    // One pause per load, each landing after the previous load and before its own.
+    const pauses = jitteredDelay.mock.invocationCallOrder;
+    expect(pauses).toHaveLength(loads.length);
+    loads.forEach((load, i) => {
+      expect(pauses[i]).toBeLessThan(load.at);
+      if (i > 0) expect(pauses[i]).toBeGreaterThan(loads[i - 1]!.at);
+    });
+  });
+
+  describe("Target's 'Press & hold' bot check", () => {
+    // The real awaitPageResult resolves only on a result its predicate accepts
+    // (anything else ends in a 30s timeout), so these apply the predicate too:
+    // a read that doesn't await the bot check would sit on it, then move on.
+    function queueAwaitedResults(...results: TargetPageResult[]) {
+      const q = [...results];
+      awaitPageResult.mockImplementation(
+        async (_tabId: number, predicate: (r: TargetPageResult) => boolean) => {
+          const r = q.shift();
+          if (!r || !predicate(r)) throw new Error("no matching page result");
+          return r;
+        },
+      );
+    }
+
+    it("returns a bot_check block (not signed_out) when the orders list shows the check", async () => {
+      queueAwaitedResults({ pageKind: "bot-check" });
+      const c = charge({});
+      const res = await targetAdapter.scrapeMatchedOrders([c]);
+      expect(res.matched).toEqual([]);
+      expect(res.unmatched).toEqual([]);
+      expect(res.blocked).toMatchObject({ reason: "bot_check", charges: [c] });
+    });
+
+    it("stops the walk at a mid-walk check: one bot_check block, and no navigating away from it", async () => {
+      const c = charge({ amountCents: 1000, date: "2026-06-01" });
+      queueAwaitedResults(
+        {
+          pageKind: "orders",
+          hasMore: false,
+          fingerprint: "f1",
+          orders: [
+            { orderId: "O1", date: "2026-06-01", orderTotalCents: 5000 },
+            { orderId: "O2", date: "2026-06-01", orderTotalCents: 5000 },
+          ],
+        },
+        { pageKind: "bot-check" }, // O1's invoices page was interrupted by the check
+      );
+      const res = await targetAdapter.scrapeMatchedOrders([c]);
+      expect(res.blocked?.reason).toBe("bot_check");
+      expect(res.blocked?.charges).toEqual([c]);
+      expect(res.blocked?.url).toContain("/orders/O1/invoices");
+      // Nothing is reported as a (false) no-match, and the check stays on
+      // screen for the user: the one navigation that hit it — no retry, no
+      // moving on to O2, no trip back to the orders list.
+      expect(res.unmatched).toEqual([]);
+      expect(vi.mocked(browser.tabs.update)).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("walks orders → invoices → invoice-detail → images and builds the matched order", async () => {

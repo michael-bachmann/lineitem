@@ -7,6 +7,7 @@ import {
 } from "@/lib/matcher";
 import { openRetailerTab, awaitPageResult, clearBufferedPageResult } from "@/background/tabs";
 import { dlog } from "@/lib/debug";
+import { jitteredDelay } from "@/lib/async";
 import {
   ordersUrl, orderInvoicesUrl, invoiceDetailUrl, orderDetailUrl, storeOrderDetailUrl,
 } from "@/retailers/target/selectors";
@@ -25,6 +26,14 @@ const PAYEES: PayeeMapping[] = [
 
 const DEFAULT_MAX_PAGES = 10;
 
+// Pacing: the walk pauses before each step that makes Target load something (a
+// page navigation, a Load more, the in-store tab switch), so pages are read at
+// a browsing pace instead of back-to-back, with jitter so the steps don't land
+// on a fixed beat. A walk can be dozens of pages — no need to slam Target with
+// them. Each step waits PACE_MS plus up to PACE_JITTER_MS.
+const PACE_MS = 1_000;
+const PACE_JITTER_MS = 1_500;
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 // An order's card charge posts on/after it was placed. Allow a charge from a
 // few days before (date-parse slop / auth-vs-placed timing) to well after
@@ -42,18 +51,39 @@ const PREFILTER_AFTER_MS = 45 * DAY_MS;
 // used everywhere else in this file.
 const RETURN_SECTION_MAX_TAX_RATE = 0.25;
 
+/** A wall hit mid-walk that only the user can clear. Retrying or moving on to
+ *  the next page can't get past it, so it bails the entire walk — propagated
+ *  past local catches via `instanceof` — and the adapter converts it into a
+ *  single block of `reason`. */
+export class WalkBlocked extends Error {
+  /** `url` is the page that showed the wall — surfaced as the block's `url` so
+   *  "Open Target" lands back on it. */
+  constructor(readonly reason: "step_up" | "bot_check", readonly url?: string) {
+    super(`${reason}_required`);
+    this.name = "WalkBlocked";
+  }
+}
+
 /** Thrown when a gated page (orders list mid-walk, invoices, invoice detail, or
  *  order detail) redirected to Target's step-up sign-in — surfaced to the content
- *  script as a `login` page result. One step-up elevates the whole session, so we
- *  bail the entire walk rather than retry per page, and the adapter converts it
- *  into a single `step_up` block. Propagated past local catches via `instanceof`. */
-export class StepUpRequired extends Error {
-  /** The gated page whose load triggered the challenge — surfaced as the block's
-   *  `url` so "Open Target" lands on the re-auth prompt rather than the soft-tier
-   *  orders list. */
-  constructor(readonly url?: string) {
-    super("step_up_required");
+ *  script as a `login` page result. One step-up elevates the whole session, and
+ *  its `url` lands "Open Target" on the re-auth prompt rather than the soft-tier
+ *  orders list. */
+export class StepUpRequired extends WalkBlocked {
+  constructor(url?: string) {
+    super("step_up", url);
     this.name = "StepUpRequired";
+  }
+}
+
+/** Thrown when a page showed Target's "Press & hold" bot check — surfaced to the
+ *  content script as a `bot-check` page result. Navigating on would take the
+ *  check off screen before the user can complete it, and every further page
+ *  would only be checked again. */
+export class BotCheckRequired extends WalkBlocked {
+  constructor(url?: string) {
+    super("bot_check", url);
+    this.name = "BotCheckRequired";
   }
 }
 
@@ -279,6 +309,7 @@ export const targetAdapter: RetailerAdapter = {
       clearBufferedPageResult(tabId);
       describe(tabId);
       const first = await awaitOrders(tabId, null);
+      if (first?.pageKind === "bot-check") throw new BotCheckRequired(ordersUrl());
       if (!first || first.pageKind !== "orders") {
         // login, or the list never described in time — nothing is readable.
         return { matched: [], unmatched: [], blocked: { reason: "signed_out", charges } };
@@ -312,7 +343,7 @@ export const targetAdapter: RetailerAdapter = {
           invoices = await readWithRetry(`invoices ${order.orderId}`, () =>
             readInvoices(tabId, order.orderId));
         } catch (err) {
-          if (err instanceof StepUpRequired) throw err;
+          if (err instanceof WalkBlocked) throw err;
           // Couldn't read this order's invoices — skip it; its charges stay
           // unmatched and a re-run will reattempt.
           console.warn(`[target] skipping order ${order.orderId}: invoices unreadable`, err);
@@ -360,7 +391,7 @@ export const targetAdapter: RetailerAdapter = {
               detail = await readWithRetry(`invoice detail ${orderId}/${inv.invoiceId}`, () =>
                 readInvoiceDetail(tabId, orderId, inv.invoiceId));
             } catch (err) {
-              if (err instanceof StepUpRequired) throw err;
+              if (err instanceof WalkBlocked) throw err;
               // Couldn't read this invoice's detail — skip it; the charge stays
               // unmatched and a re-run will reattempt.
               console.warn(`[target] skipping invoice ${orderId}/${inv.invoiceId}: detail unreadable`, err);
@@ -400,7 +431,7 @@ export const targetAdapter: RetailerAdapter = {
             ?? (await readWithRetry(`detail ${mi.orderId}/${mi.invoiceId}`, () =>
               readInvoiceDetail(tabId, mi.orderId, mi.invoiceId)));
         } catch (err) {
-          if (err instanceof StepUpRequired) throw err;
+          if (err instanceof WalkBlocked) throw err;
           // This charge matched an invoice but its detail page couldn't be read —
           // surface it as a read failure (counts toward "couldn't be read") so a
           // re-run reattempts it, rather than tanking the whole scrape.
@@ -419,7 +450,7 @@ export const targetAdapter: RetailerAdapter = {
             imageMap = await readWithRetry(`images ${mi.orderId}`, () =>
               readOrderImages(tabId, mi.orderId));
           } catch (err) {
-            if (err instanceof StepUpRequired) throw err;
+            if (err instanceof WalkBlocked) throw err;
             console.warn(`[target] couldn't read order images for ${mi.orderId}`, err);
             detailFailures.push({ charge: mi.charge, reason: READ_FAILED_REASON });
             continue;
@@ -444,14 +475,14 @@ export const targetAdapter: RetailerAdapter = {
         // read landed — the in-store tab only exists as client-side state on
         // /orders itself, so get back there (and let the fresh load's own
         // auto-describe land) before switching tabs.
-        navigate(tabId, ordersUrl());
+        await navigate(tabId, ordersUrl());
         const backOnOrders = await awaitOrders(tabId, null);
         dlog("target", "phase 5 back on orders:", backOnOrders?.pageKind ?? "timeout");
-        if (backOnOrders?.pageKind === "login") throw new StepUpRequired(ordersUrl());
+        throwIfWall(backOnOrders, ordersUrl());
 
-        describeStoreOrders(tabId);
+        await describeStoreOrders(tabId);
         const firstStore = await awaitStoreOrders(tabId, null);
-        if (firstStore?.pageKind === "login") throw new StepUpRequired(ordersUrl());
+        throwIfWall(firstStore, ordersUrl());
 
         if (firstStore && firstStore.pageKind === "store-orders") {
           const storeOrders = await collectStoreOrders(
@@ -495,7 +526,7 @@ export const targetAdapter: RetailerAdapter = {
               read = await readWithRetry(`store purchase ${storeOrder.receiptId}`, () =>
                 readStorePurchaseDetail(tabId, storeOrder.receiptId));
             } catch (err) {
-              if (err instanceof StepUpRequired) throw err;
+              if (err instanceof WalkBlocked) throw err;
               console.warn(`[target] couldn't read in-store receipt ${storeOrder.receiptId}`, err);
               if (listCharge) storeDetailFailures.push({ charge: listCharge, reason: READ_FAILED_REASON });
               continue;
@@ -517,8 +548,8 @@ export const targetAdapter: RetailerAdapter = {
             }
           }
         } else {
-          // The predicate only resolves on store-orders/login, so reaching here
-          // means the in-store list was never described before the timeout.
+          // The predicate only resolves on store-orders or a wall, so reaching
+          // here means the in-store list was never described before the timeout.
           console.warn("[target] phase 5 skipped: in-store list never described (timeout)");
         }
       }
@@ -531,18 +562,19 @@ export const targetAdapter: RetailerAdapter = {
       console.info(`[target] done: ${matched.length} matched, ${detailFailures.length + storeDetailFailures.length} read-failed of ${matchedInvoices.length} matched invoices`);
       return { matched, unmatched };
     } catch (err) {
-      if (err instanceof StepUpRequired) {
-        // The walk hit Target's step-up sign-in. Keep whatever we assembled
-        // before the wall; everything not yet matched becomes one sign-in block.
-        // One step-up elevates the session, so a re-sync after sign-in reads the
-        // rest (genuinely unmatchable charges then fall to no_match).
+      if (err instanceof WalkBlocked) {
+        // The walk hit Target's step-up sign-in or its bot check. Keep whatever
+        // we assembled before the wall; everything not yet matched becomes one
+        // block. Clearing either wall clears it for the session, so a re-sync
+        // afterwards reads the rest (genuinely unmatchable charges then fall to
+        // no_match).
         const done = new Set(matched.flatMap((m) => m.charges.map((c) => c.ynabTransactionId)));
         const blockedCharges = charges.filter((c) => !done.has(c.ynabTransactionId));
         return {
           matched,
           unmatched: [],
           blocked: {
-            reason: "step_up",
+            reason: err.reason,
             charges: blockedCharges,
             ...(err.url ? { url: err.url } : {}),
           },
@@ -569,27 +601,39 @@ interface MatchedInvoice {
 /**
  * Run one page read, retrying it once on failure. A failed/hung load usually
  * recovers on a fresh navigation, so one cheap retry absorbs transient blips. A
- * step-up won't clear on retry (the whole session is gated), so it propagates.
+ * step-up or bot check won't clear on retry (the whole session is gated), so it
+ * propagates.
  * (Cancellation is handled by the loop-level `signal.throwIfAborted()` calls.)
  */
 export async function readWithRetry<T>(label: string, read: () => Promise<T>): Promise<T> {
   try {
     return await read();
   } catch (err) {
-    if (err instanceof StepUpRequired) throw err;
+    if (err instanceof WalkBlocked) throw err;
     console.warn(`[target] ${label} failed; retrying once`, err);
     return await read();
   }
 }
 
+/** A page result that ends the walk until the user acts (see WalkBlocked). */
+function isWall(r: TargetPageResult): boolean {
+  return r.pageKind === "login" || r.pageKind === "bot-check";
+}
+
+/** Bail the walk if `r` is a wall; `url` is the page that showed it. */
+function throwIfWall(r: TargetPageResult | null, url: string): void {
+  if (r?.pageKind === "login") throw new StepUpRequired(url);
+  if (r?.pageKind === "bot-check") throw new BotCheckRequired(url);
+}
+
 async function readInvoices(tabId: number, orderId: string): Promise<RawTargetInvoice[]> {
   const url = orderInvoicesUrl(orderId);
-  navigate(tabId, url);
+  await navigate(tabId, url);
   const r = await awaitPageResult<TargetPageResult>(
     tabId,
-    (x) => x.pageKind === "login" || (x.pageKind === "invoices" && x.orderId === orderId),
+    (x) => isWall(x) || (x.pageKind === "invoices" && x.orderId === orderId),
   );
-  if (r.pageKind === "login") throw new StepUpRequired(url);
+  throwIfWall(r, url);
   if (r.pageKind !== "invoices") throw new Error(`Target invoices ${orderId}: got ${r.pageKind}`);
   return r.invoices;
 }
@@ -598,26 +642,26 @@ async function readInvoiceDetail(
   tabId: number, orderId: string, invoiceId: string,
 ): Promise<RawTargetInvoiceDetail> {
   const url = invoiceDetailUrl(orderId, invoiceId);
-  navigate(tabId, url);
+  await navigate(tabId, url);
   const r = await awaitPageResult<TargetPageResult>(
     tabId,
     (x) =>
-      x.pageKind === "login" ||
+      isWall(x) ||
       (x.pageKind === "invoice-detail" && x.orderId === orderId && x.invoiceId === invoiceId),
   );
-  if (r.pageKind === "login") throw new StepUpRequired(url);
+  throwIfWall(r, url);
   if (r.pageKind !== "invoice-detail") throw new Error(`Target invoice detail ${orderId}/${invoiceId}: got ${r.pageKind}`);
   return r.detail;
 }
 
 async function readOrderImages(tabId: number, orderId: string): Promise<Record<string, string>> {
   const url = orderDetailUrl(orderId);
-  navigate(tabId, url);
+  await navigate(tabId, url);
   const r = await awaitPageResult<TargetPageResult>(
     tabId,
-    (x) => x.pageKind === "login" || (x.pageKind === "order-images" && x.orderId === orderId),
+    (x) => isWall(x) || (x.pageKind === "order-images" && x.orderId === orderId),
   );
-  if (r.pageKind === "login") throw new StepUpRequired(url);
+  throwIfWall(r, url);
   if (r.pageKind !== "order-images") throw new Error(`Target order images ${orderId}: got ${r.pageKind}`);
   return r.imageMap;
 }
@@ -626,12 +670,12 @@ async function readStorePurchaseDetail(
   tabId: number, receiptId: string,
 ): Promise<{ detail: RawTargetStoreDetail; imageMap: Record<string, string> }> {
   const url = storeOrderDetailUrl(receiptId);
-  navigate(tabId, url);
+  await navigate(tabId, url);
   const r = await awaitPageResult<TargetPageResult>(
     tabId,
-    (x) => x.pageKind === "login" || (x.pageKind === "store-purchase-detail" && x.receiptId === receiptId),
+    (x) => isWall(x) || (x.pageKind === "store-purchase-detail" && x.receiptId === receiptId),
   );
-  if (r.pageKind === "login") throw new StepUpRequired(url);
+  throwIfWall(r, url);
   if (r.pageKind !== "store-purchase-detail") throw new Error(`Target store purchase ${receiptId}: got ${r.pageKind}`);
   return { detail: r.detail, imageMap: r.imageMap };
 }
@@ -685,17 +729,17 @@ async function collectOrders(
 
     const prevFingerprint = result.fingerprint;
     console.info(`[target] Load more (have ${orders.length})`);
-    loadMore(tabId);
+    await loadMore(tabId);
     result = await awaitOrders(tabId, prevFingerprint);
-    // A login here means a step-up fired mid-pagination — bail the walk so the
-    // caller surfaces a single sign-in wall (keeping any partial matches).
-    if (result?.pageKind === "login") throw new StepUpRequired(ordersUrl());
+    // A wall here means a step-up or bot check fired mid-pagination — bail the
+    // walk so the caller surfaces a single block (keeping any partial matches).
+    throwIfWall(result, ordersUrl());
   }
 
   return orders;
 }
 
-/** Await the next orders list (or a login wall). `prevFingerprint` ignores a
+/** Await the next orders list (or a wall). `prevFingerprint` ignores a
  *  re-render of the same list so only a real Load-more growth resolves; pass null
  *  for the first read. Null on timeout — the caller keeps what it has. */
 async function awaitOrders(
@@ -706,7 +750,7 @@ async function awaitOrders(
     return await awaitPageResult<TargetPageResult>(
       tabId,
       (r) =>
-        r.pageKind === "login" ||
+        isWall(r) ||
         (r.pageKind === "orders" && (prevFingerprint === null || r.fingerprint !== prevFingerprint)),
     );
   } catch {
@@ -755,9 +799,9 @@ async function collectStoreOrders(
 
     const prevFingerprint = result.fingerprint;
     console.info(`[target] Load more in-store (have ${orders.length})`);
-    loadMore(tabId);
+    await loadMore(tabId);
     result = await awaitStoreOrders(tabId, prevFingerprint);
-    if (result?.pageKind === "login") throw new StepUpRequired(ordersUrl());
+    throwIfWall(result, ordersUrl());
   }
 
   return orders;
@@ -772,7 +816,7 @@ async function awaitStoreOrders(
     return await awaitPageResult<TargetPageResult>(
       tabId,
       (r) =>
-        r.pageKind === "login" ||
+        isWall(r) ||
         (r.pageKind === "store-orders" && (prevFingerprint === null || r.fingerprint !== prevFingerprint)),
     );
   } catch {
@@ -782,17 +826,26 @@ async function awaitStoreOrders(
 
 // ----------------------------------------------------------------------------
 // Internal: fire-and-forget triggers — the page answers with a PAGE_RESULT.
+// The ones that make Target load something pause first (see PACE_MS);
+// describe() only re-reads the page already on screen, so it doesn't.
 // ----------------------------------------------------------------------------
 
-function navigate(tabId: number, url: string): void {
+function pace(): Promise<void> {
+  return jitteredDelay(PACE_MS, PACE_JITTER_MS);
+}
+
+async function navigate(tabId: number, url: string): Promise<void> {
+  await pace();
   browser.tabs.update(tabId, { url }).catch(() => {});
 }
 function describe(tabId: number): void {
   browser.tabs.sendMessage(tabId, { type: "DESCRIBE" }).catch(() => {});
 }
-function describeStoreOrders(tabId: number): void {
+async function describeStoreOrders(tabId: number): Promise<void> {
+  await pace();
   browser.tabs.sendMessage(tabId, { type: "DESCRIBE_STORE_ORDERS" }).catch(() => {});
 }
-function loadMore(tabId: number): void {
+async function loadMore(tabId: number): Promise<void> {
+  await pace();
   browser.tabs.sendMessage(tabId, { type: "LOAD_MORE" }).catch(() => {});
 }

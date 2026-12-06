@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, beforeEach } from "vitest";
-import { parseTargetDate, parseCents, isLoginUrl } from "./selectors";
+import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { parseTargetDate, parseCents, isLoginUrl, isBotCheckShowing } from "./selectors";
 
 beforeEach(() => {
   document.body.innerHTML = "";
@@ -39,6 +39,33 @@ describe("isLoginUrl", () => {
   });
   it("returns false for the orders page", () => {
     expect(isLoginUrl("https://www.target.com/orders")).toBe(false);
+  });
+});
+
+describe("isBotCheckShowing", () => {
+  afterEach(() => {
+    document.head.innerHTML = "";
+  });
+
+  it("detects the in-page 'Press & hold' modal, even over an already-rendered list", () => {
+    // A blocked API call makes Target's bot-defense sensor inject an iframe
+    // with this id on top of whatever the page had rendered. (A <div> here:
+    // happy-dom tries, noisily, to load iframes. Detection is by id.)
+    document.body.innerHTML = `
+      <div data-test="order-details-link"></div>
+      <div id="px-captcha-modal"></div>`;
+    expect(isBotCheckShowing(document)).toBe(true);
+  });
+
+  it("detects the full-page bot check served in place of the page", () => {
+    document.head.innerHTML = `<meta name="description" content="px-captcha">`;
+    expect(isBotCheckShowing(document)).toBe(true);
+  });
+
+  it("is false on an ordinary page", () => {
+    document.head.innerHTML = `<meta name="description" content="Your Target orders">`;
+    document.body.innerHTML = `<div data-test="order-details-link"></div>`;
+    expect(isBotCheckShowing(document)).toBe(false);
   });
 });
 
