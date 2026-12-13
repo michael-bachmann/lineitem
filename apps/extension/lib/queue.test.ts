@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { entryStatus, isFullyClassified, nextReviewableEntry } from "./queue";
+import { entryStatus, isFullyClassified, itemDisplayOrder, nextReviewableEntry } from "./queue";
 import type { ClassifiedItem, OrderMatchStatus, QueueEntry } from "./types";
 
 function entry(matchStatus: OrderMatchStatus, id = ""): QueueEntry {
@@ -80,5 +80,33 @@ describe("nextReviewableEntry", () => {
   it("falls back to the first reviewable entry when the approved id is gone", () => {
     const queue = [classified("c1"), partial("p1")];
     expect(idOf(nextReviewableEntry(queue, "removed"))).toBe("p1");
+  });
+});
+
+describe("itemDisplayOrder", () => {
+  const sourced = (source: ClassifiedItem["classificationSource"]) =>
+    ({ classificationSource: source }) as ClassifiedItem;
+
+  it("lists uncategorized first, then suggested, then from history", () => {
+    const items = [sourced("product_cache"), sourced("embedding"), sourced(null)];
+    expect(itemDisplayOrder(items)).toEqual([2, 1, 0]);
+  });
+
+  it("keeps the retailer's order within a tier", () => {
+    const items = [
+      sourced("product_cache"),
+      sourced(null),
+      sourced("embedding"),
+      sourced("product_cache"),
+      sourced(null),
+      sourced("embedding"),
+    ];
+    expect(itemDisplayOrder(items)).toEqual([1, 4, 2, 5, 0, 3]);
+  });
+
+  it("leaves a single-tier order untouched", () => {
+    const items = [sourced("product_cache"), sourced("product_cache"), sourced("product_cache")];
+    expect(itemDisplayOrder(items)).toEqual([0, 1, 2]);
+    expect(itemDisplayOrder([])).toEqual([]);
   });
 });

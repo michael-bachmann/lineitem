@@ -1,4 +1,4 @@
-import type { QueueEntry } from "./types";
+import type { ClassifiedItem, QueueEntry } from "./types";
 
 /** Returns true when a queue entry is fully classified (matched with all items having a category). */
 export function isFullyClassified(entry: QueueEntry): boolean {
@@ -21,6 +21,18 @@ export function nextReviewableEntry(queue: QueueEntry[], approvedId: string): Qu
   const i = ordered.findIndex((e) => e.ynabTransaction.id === approvedId);
   const after = i >= 0 ? [...ordered.slice(i + 1), ...ordered.slice(0, i)] : ordered;
   return after[0] ?? null;
+}
+
+/** The order the detail screen lists an order's items, as indices into `items`:
+ *  uncategorized first, then similarity suggestions, then categories from
+ *  history — whatever needs the most attention on top. Ranks by the
+ *  classifier's original result rather than the user's current pick, so a card
+ *  stays put when its category is chosen. The retailer's order is kept within
+ *  a tier. */
+export function itemDisplayOrder(items: ClassifiedItem[]): number[] {
+  const rank = (item: ClassifiedItem) =>
+    item.classificationSource === null ? 0 : item.classificationSource === "embedding" ? 1 : 2;
+  return items.map((_, i) => i).sort((a, b) => rank(items[a]!) - rank(items[b]!));
 }
 
 /** Presentational status vocabulary used by the queue/detail UI (`statusInfo`). */

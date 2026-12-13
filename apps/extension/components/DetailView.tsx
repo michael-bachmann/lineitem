@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ApprovalItem, Category, QueueEntry } from "@/lib/types";
 import { formatCents, millunitsToCents } from "@/lib/money";
 import { plural } from "@/lib/intl";
+import { itemDisplayOrder } from "@/lib/queue";
 import ItemCard from "@/components/ItemCard";
 import SplitBreakdown from "@/components/SplitBreakdown";
 import { BulkApply } from "@/components/BulkApply";
@@ -144,24 +145,29 @@ export default function DetailView({ entry, categories, hasNext, onBack, onAppro
       )}
 
       <div className="flex flex-col gap-3">
-        {classifiedItems.map((item, i) => (
-          <ItemCard
-            key={item.productId}
-            title={item.title}
-            imageUrl={item.imageUrl}
-            unitPriceCents={item.unitPriceCents}
-            quantity={item.quantity}
-            selectedCategoryId={selectedCategories.get(i) ?? null}
-            classificationSource={item.classificationSource}
-            categories={categories}
-            onCategoryChange={(id) => handleCategoryChange(i, id)}
-            hint={
-              item.classificationSource === "embedding" && item.matchedSource
-                ? `Suggested based on similarity to your past “${item.matchedSource.title}”.`
-                : undefined
-            }
-          />
-        ))}
+        {/* Display order only — selections and the approval payload stay keyed
+            by each item's index in classifiedItems. */}
+        {itemDisplayOrder(classifiedItems).map((i) => {
+          const item = classifiedItems[i]!;
+          return (
+            <ItemCard
+              key={item.productId}
+              title={item.title}
+              imageUrl={item.imageUrl}
+              unitPriceCents={item.unitPriceCents}
+              quantity={item.quantity}
+              selectedCategoryId={selectedCategories.get(i) ?? null}
+              classificationSource={item.classificationSource}
+              categories={categories}
+              onCategoryChange={(id) => handleCategoryChange(i, id)}
+              hint={
+                item.classificationSource === "embedding" && item.matchedSource
+                  ? `Suggested based on similarity to your past “${item.matchedSource.title}”.`
+                  : undefined
+              }
+            />
+          );
+        })}
       </div>
 
       <SplitBreakdown
