@@ -103,6 +103,16 @@ export const MatchedReadyMoreInQueue: Story = {
 };
 export const MatchedRefund: Story = { args: { entry: entry(matched(READY), 42990) } };
 
+// The one uncategorized item sits mid-order as the retailer lists it. The list
+// shows it first, then the similarity suggestion, then the from-history items.
+const MIXED = [
+  item("x1", "USB-C Charging Cable (3-pack), 6ft Braided", 2999, "n1", "product_cache"),
+  item("x2", "HDMI Cable 4K, 6ft", 1300, "g1", "embedding"),
+  item("x3", "Mystery Gadget Nobody Recognizes", 899, null, null),
+  item("x4", "Paper Towels, 12 Rolls", 1599, "n1", "product_cache"),
+];
+export const MatchedMixedOrder: Story = { args: { entry: entry(matched(MIXED), -67970) } };
+
 // One Target invoice ($79.69) whose payment was split into two Amex charges. This
 // is the $10.43 charge: it lists the whole basket at full price ($72.97 of items)
 // but only bills $10.43, allocated proportionally. Exercises the partial-payment
