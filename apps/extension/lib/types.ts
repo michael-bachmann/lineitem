@@ -68,6 +68,10 @@ export interface Category {
   name: string;
   /** YNAB category group name, e.g. "Frequent", "Non-Monthly". */
   groupName: string;
+  /** How many learned products sit in this category — ranks the picker's
+   *  "Most used" section. Filled in when categories are read (GET_CATEGORIES);
+   *  not stored. */
+  useCount?: number;
 }
 
 // ---------------------------------------------------------------------------
