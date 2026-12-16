@@ -7,18 +7,31 @@ export interface CategoryGroup {
   items: Category[];
 }
 
+// Rows in the pinned "Most used" section.
+const MOST_USED_LIMIT = 5;
+
 /** Group categories by `groupName` (first-seen order) and filter by name.
- *  A whitespace-only query matches everything; groups with no matches drop out. */
+ *  A whitespace-only query matches everything; groups with no matches drop out.
+ *  The most-used matches (by `useCount`) are pinned in a leading "Most used"
+ *  group. Unfiltered, they also stay in their own group so the list is
+ *  complete; while filtering, each match is listed once. */
 export function groupCategories(categories: Category[], query: string): CategoryGroup[] {
   const q = query.trim().toLowerCase();
+  const matches = q ? categories.filter((c) => c.name.toLowerCase().includes(q)) : categories;
+  const mostUsed = matches
+    .filter((c) => (c.useCount ?? 0) > 0)
+    .sort((a, b) => b.useCount! - a.useCount!)
+    .slice(0, MOST_USED_LIMIT);
+  const pinned = new Set(q ? mostUsed.map((c) => c.id) : []);
   const byGroup = new Map<string, Category[]>();
-  for (const c of categories) {
-    if (q && !c.name.toLowerCase().includes(q)) continue;
+  for (const c of matches) {
+    if (pinned.has(c.id)) continue;
     const items = byGroup.get(c.groupName) ?? [];
     items.push(c);
     byGroup.set(c.groupName, items);
   }
-  return [...byGroup.entries()].map(([group, items]) => ({ group, items }));
+  const groups = [...byGroup.entries()].map(([group, items]) => ({ group, items }));
+  return mostUsed.length > 0 ? [{ group: "Most used", items: mostUsed }, ...groups] : groups;
 }
 
 interface CategorySelectProps {
@@ -65,7 +78,10 @@ export function CategorySelect({
 
   const groups = groupCategories(categories, query);
   const flat = groups.flatMap((g) => g.items);
-  const indexById = new Map(flat.map((c, i) => [c.id, i]));
+  // Each group's first row index in `flat`. Rows are addressed by position,
+  // not category id: a pinned category appears twice when unfiltered.
+  let rows = 0;
+  const groupStart = groups.map((g) => (rows += g.items.length) - g.items.length);
   const selected = categories.find((c) => c.id === value) ?? null;
 
   // Read live values inside the [open]-only listener effect without re-binding.
@@ -222,12 +238,12 @@ export function CategorySelect({
               <div className="px-3 py-[14px] text-center text-[13px] text-faint">No matches</div>
             )}
             {groups.map((g, gi) => (
-              <div key={g.group} className={gi > 0 ? "mt-[2px]" : ""}>
+              <div key={gi} className={gi > 0 ? "mt-[2px]" : ""}>
                 <div className="px-[9px] pb-1 pt-[7px] text-[10.5px] font-bold uppercase tracking-[0.05em] text-faint">
                   {g.group}
                 </div>
-                {g.items.map((c) => {
-                  const idx = indexById.get(c.id)!;
+                {g.items.map((c, ci) => {
+                  const idx = groupStart[gi]! + ci;
                   const isActive = idx === active;
                   const isSelected = c.id === value;
                   return (

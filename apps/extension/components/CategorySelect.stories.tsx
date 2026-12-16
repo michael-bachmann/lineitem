@@ -19,9 +19,21 @@ const CATEGORIES: Category[] = [
   { id: "f2", name: "Hobbies", groupName: "Just for Fun" },
 ];
 
-function Demo({ initial = null, needs = false }: { initial?: string | null; needs?: boolean }) {
+// Use counts as GET_CATEGORIES fills them in — drives the pinned "Most used" section.
+const USE_COUNTS: Record<string, number> = { g1: 42, n1: 31, g3: 12, n3: 9, f2: 4, m2: 1 };
+const USED_CATEGORIES = CATEGORIES.map((c) => ({ ...c, useCount: USE_COUNTS[c.id] ?? 0 }));
+
+function Demo({
+  initial = null,
+  needs = false,
+  categories = CATEGORIES,
+}: {
+  initial?: string | null;
+  needs?: boolean;
+  categories?: Category[];
+}) {
   const [value, setValue] = useState<string | null>(initial);
-  return <CategorySelect categories={CATEGORIES} value={value} onChange={setValue} needs={needs} />;
+  return <CategorySelect categories={categories} value={value} onChange={setValue} needs={needs} />;
 }
 
 const meta = {
@@ -51,6 +63,16 @@ export const Open: Story = {
     const canvas = within(canvasElement);
     await userEvent.click(canvas.getByRole("button", { name: "Category" }));
     await expect(canvas.getByRole("listbox")).toBeInTheDocument();
+  },
+};
+
+// With use counts: the top five are pinned above the groups, and still listed in them.
+export const MostUsed: Story = {
+  render: () => <Demo categories={USED_CATEGORIES} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByRole("button", { name: "Category" }));
+    await expect(canvas.getAllByRole("option", { name: "Groceries" })).toHaveLength(2);
   },
 };
 

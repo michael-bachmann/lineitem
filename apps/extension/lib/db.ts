@@ -112,6 +112,12 @@ export async function getLearnedProduct(id: string): Promise<LearnedProduct | un
   return requestToPromise(store.get(id));
 }
 
+/** Every learned row, across all plans. */
+export async function getAllLearnedProducts(): Promise<LearnedProduct[]> {
+  const store = await getStore("learnedProducts");
+  return requestToPromise(store.getAll());
+}
+
 export async function putLearnedProduct(entry: LearnedProduct): Promise<void> {
   const store = await getStore("learnedProducts", "readwrite");
   await requestToPromise(store.put(entry));

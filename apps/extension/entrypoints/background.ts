@@ -2,7 +2,7 @@ import { NOT_CONNECTED, YNAB_RECONNECT } from "@/lib/messages";
 import { getSettings, clearSettings } from "@/lib/settings";
 import { runOAuthFlow } from "@/lib/oauth";
 import { getDefaultPlan, getPlans, getCategories, NeedsReauthError, YnabApiError } from "@/lib/ynab";
-import { putCategories, getAllCategories } from "@/lib/db";
+import { putCategories, getAllCategories, getAllLearnedProducts } from "@/lib/db";
 import { adoptLegacyLearnedDataOnce, switchPlan } from "@/background/plan";
 import { performSync } from "@/background/sync";
 import { approveTransaction, approveBatch } from "@/background/approval";
@@ -13,6 +13,7 @@ import { openRetailerTab, initPageResultListener } from "@/background/tabs";
 import { markVersionSeen } from "@/lib/whats-new";
 import { dlog } from "@/lib/debug";
 import type { MessageBroadcast, MessageRequest } from "@/lib/types";
+import { countBy } from "remeda";
 
 /** Single in-flight backfill controller. Held at module scope so a
  *  CANCEL_BACKFILL message arriving while START_BACKFILL is still pending
@@ -175,8 +176,11 @@ async function handleMessage(message: MessageRequest): Promise<unknown> {
 
     case "GET_CATEGORIES": {
       try {
-        const categories = await getAllCategories();
-        return { categories };
+        const [categories, learned] = await Promise.all([getAllCategories(), getAllLearnedProducts()]);
+        // Category ids are unique to a plan, so rows learned on other plans
+        // can't match and need no filtering.
+        const uses = countBy(learned, (row) => row.categoryId);
+        return { categories: categories.map((c) => ({ ...c, useCount: uses[c.id] ?? 0 })) };
       } catch (e) {
         return { error: e instanceof Error ? e.message : "Failed to load categories" };
       }
