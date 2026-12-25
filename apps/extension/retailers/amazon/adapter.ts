@@ -8,7 +8,7 @@ import type {
 } from "@/lib/types";
 import { assignByAmountAndDate, cutoffDateFor, NO_MATCH_REASON, READ_FAILED_REASON } from "@/lib/matcher";
 import { dlog, isDebugEnabled } from "@/lib/debug";
-import { openRetailerTab, awaitPageResult, clearBufferedPageResult } from "@/background/tabs";
+import { openRetailerTab, closeRetailerTab, awaitPageResult, clearBufferedPageResult } from "@/background/tabs";
 import { orderDetailUrl, TRANSACTIONS_URL } from "@/retailers/amazon/selectors";
 import type { AmazonPageResult } from "@/retailers/amazon/page";
 import type { RawTransaction, RawItem } from "@/retailers/amazon/scraper";
@@ -112,7 +112,7 @@ export const amazonAdapter: RetailerAdapter = {
       return { matched: matchedOrders, unmatched: allUnmatched };
     } finally {
       if (weOpenedTab) {
-        browser.tabs.remove(tabId).catch(() => {});
+        void closeRetailerTab(tabId);
       }
     }
   },

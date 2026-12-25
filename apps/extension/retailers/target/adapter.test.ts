@@ -1,12 +1,14 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 // Mock the tab driver so the coordinator test can script page results.
-const { openRetailerTab, awaitPageResult } = vi.hoisted(() => ({
+const { openRetailerTab, closeRetailerTab, awaitPageResult } = vi.hoisted(() => ({
   openRetailerTab: vi.fn(),
+  closeRetailerTab: vi.fn(async () => {}),
   awaitPageResult: vi.fn(),
 }));
 vi.mock("@/background/tabs", () => ({
   openRetailerTab,
+  closeRetailerTab,
   awaitPageResult,
   clearBufferedPageResult: vi.fn(),
 }));
@@ -149,7 +151,6 @@ describe("targetAdapter.scrapeMatchedOrders (coordinator)", () => {
       tabs: {
         update: vi.fn(async () => {}),
         sendMessage: vi.fn(async () => {}),
-        remove: vi.fn(async () => {}),
       },
     });
     openRetailerTab.mockResolvedValue({ tabId: 1, weOpenedTab: true });
@@ -166,6 +167,7 @@ describe("targetAdapter.scrapeMatchedOrders (coordinator)", () => {
     const res = await targetAdapter.scrapeMatchedOrders([c]);
     expect(res.matched).toEqual([]);
     expect(res.blocked).toEqual({ reason: "signed_out", charges: [c] });
+    expect(closeRetailerTab).toHaveBeenCalledWith(1); // finally-block cleanup ran
   });
 
   it("surfaces a step_up block with the gated URL and keeps partial results when a gated page hits login", async () => {
