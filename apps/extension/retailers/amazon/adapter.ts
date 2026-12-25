@@ -232,6 +232,9 @@ async function paginateAndMatch(
     );
     if (oldestOnPage < cutoffIso) break;
     if (!page.hasNext) break;
+    // This was the last page the cap lets us read — scrolling for another
+    // would only wait on rows that are never looked at.
+    if (i === maxPages - 1) break;
 
     // Scroll the list for its next batch and wait for the page to report the
     // rows that arrived (the list grows in place — there is no pager). We await a

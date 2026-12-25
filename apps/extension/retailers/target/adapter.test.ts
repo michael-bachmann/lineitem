@@ -721,4 +721,62 @@ describe("targetAdapter.scrapeMatchedOrders (coordinator)", () => {
       expect(res.matched[0]!.order.refund).toBeNull();
     });
   });
+
+  describe("page cap (maxPages)", () => {
+    // The bug this guards: at the cap the walk fired one more Load more, waited
+    // for it, and never read what it returned.
+    const loadMores = () =>
+      vi.mocked(browser.tabs.sendMessage).mock.calls
+        .filter(([, message]) => (message as { type: string }).type === "LOAD_MORE").length;
+
+    it("reads the cap's worth of order pages and doesn't load one it would never read", async () => {
+      const c = charge({ amountCents: 1000, date: "2026-06-01" });
+      const small: RawTargetOrder = { orderId: "O1", date: "2026-06-01", orderTotalCents: 500 }; // below the charge: never opened
+      const big: RawTargetOrder = { orderId: "O2", date: "2026-06-01", orderTotalCents: 5000 };
+      queueResults(
+        { pageKind: "orders", hasMore: true, fingerprint: "f1", orders: [small] },
+        // The second and last page a cap of 2 allows; its order is still used.
+        { pageKind: "orders", hasMore: true, fingerprint: "f2", orders: [small, big] },
+        { pageKind: "invoices", orderId: "O2", invoices: [] },
+        { pageKind: "orders", hasMore: true, fingerprint: "f2", orders: [small, big] }, // back on /orders
+        { pageKind: "store-orders", hasMore: false, fingerprint: "s", orders: [] },
+      );
+
+      await targetAdapter.scrapeMatchedOrders([c], { maxPages: 2 });
+      expect(loadMores()).toBe(1);
+      expect(vi.mocked(browser.tabs.update).mock.calls.map(([, props]) => (props as { url: string }).url))
+        .toContain("https://www.target.com/orders/O2/invoices");
+    });
+
+    it("does the same for the in-store list", async () => {
+      const c = charge({ amountCents: 400, date: "2026-04-07" });
+      const other: RawTargetStoreOrder = { receiptId: "R0", date: "2026-04-07", totalCents: 100, isRefund: false };
+      const mine: RawTargetStoreOrder = { receiptId: "R1", date: "2026-04-07", totalCents: 400, isRefund: false };
+      queueResults(
+        emptyOnlineOrders,
+        emptyOnlineOrders,
+        { pageKind: "store-orders", orders: [other], hasMore: true, fingerprint: "s1" },
+        { pageKind: "store-orders", orders: [other, mine], hasMore: true, fingerprint: "s2" },
+        {
+          pageKind: "store-purchase-detail",
+          receiptId: "R1",
+          detail: {
+            sections: [{
+              isRefund: false,
+              date: "2026-04-07",
+              items: [{ productId: "P1", title: "Thing", unitPriceCents: 400, quantity: 1, amountCents: 400 }],
+              itemSubtotalCents: 400,
+            }],
+            invoiceTotalCents: 400,
+            paymentLines: [{ cardLabel: "Visa", isGiftCard: false, amountCents: 400 }],
+          },
+          imageMap: {},
+        },
+      );
+
+      const res = await targetAdapter.scrapeMatchedOrders([c], { maxPages: 2 });
+      expect(loadMores()).toBe(1);
+      expect(res.matched.map((m) => m.order.orderId)).toEqual(["instore-R1"]);
+    });
+  });
 });
