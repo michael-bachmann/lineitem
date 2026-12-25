@@ -135,6 +135,25 @@ describe("amazonAdapter.scrapeMatchedOrders", () => {
     expect(res.unmatched[0]!.charge).toEqual(c);
   });
 
+  it("reads the cap's worth of pages and doesn't scroll for one it would never read", async () => {
+    // The bug this guards: at the cap the walk scrolled once more, waited for
+    // the rows, and never read them.
+    const found = charge({ ynabTransactionId: "tx-found", amountCents: 1000 });
+    const missing = charge({ ynabTransactionId: "tx-missing", amountCents: 9999 }); // keeps the walk going
+    queueResults(
+      { pageKind: "transactions", fingerprint: "p1", hasNext: true, transactions: [txRow("111-A", { amountCents: 500 })] },
+      // The second and last page a cap of 2 allows; its row is still matched.
+      { pageKind: "transactions", fingerprint: "p2", hasNext: true, transactions: [txRow("111-B")] },
+      { pageKind: "order-summary", orderId: "111-B", subtotalCents: 1000, items: [item()], refund: null },
+    );
+
+    const res = await amazonAdapter.scrapeMatchedOrders([found, missing], { maxPages: 2 });
+    expect(res.matched.map((m) => m.order.orderId)).toEqual(["111-B"]);
+    const turns = vi.mocked(browser.tabs.sendMessage).mock.calls
+      .filter(([, message]) => (message as { type: string }).type === "NEXT_PAGE");
+    expect(turns).toHaveLength(1);
+  });
+
   it("retries a detail page whose first read is unverifiable (no subtotal), then succeeds", async () => {
     const c = charge();
     const summary = (subtotalCents: number | null): AmazonPageResult => ({

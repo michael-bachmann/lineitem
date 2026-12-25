@@ -755,6 +755,12 @@ async function collectOrders(
       console.info(`[target] phase 1 stop: no Load-more button at ${orders.length} orders`);
       break;
     }
+    // This was the last page the cap lets us read — loading another would be
+    // a wasted request (and a wasted chance to hit a wall).
+    if (page === maxPages - 1) {
+      console.info(`[target] phase 1 stop: page cap (${maxPages}) at ${orders.length} orders`);
+      break;
+    }
 
     const prevFingerprint = result.fingerprint;
     console.info(`[target] Load more (have ${orders.length})`);
@@ -825,6 +831,10 @@ async function collectStoreOrders(
     }
     if (!result.hasMore) {
       console.info(`[target] phase 5 stop: no Load-more button at ${orders.length} in-store purchases`);
+      break;
+    }
+    if (page === maxPages - 1) {
+      console.info(`[target] phase 5 stop: page cap (${maxPages}) at ${orders.length} in-store purchases`);
       break;
     }
 
