@@ -102,6 +102,7 @@ async function identifyScrapeCharges(planId: string): Promise<TaggedCharge[]> {
   const ynabTxs = await getUnapprovedTransactions(planId);
   return ynabTxs.flatMap((tx) => {
     if (tx.payee_name === null) return [];
+    if (tx.transfer_account_id) return []; // e.g. paying off an "Amazon Card" account
     const match = getRetailerForPayee(tx.payee_name);
     return match?.strategy === "scrape"
       ? [{ tx, charge: toYnabCharge(tx), retailer: match.retailer }]

@@ -161,6 +161,14 @@ describe("runBackfill — filtering", () => {
     expect(result.transactionsBackfilled).toBe(0);
   });
 
+  it("skips transfers (e.g. a payment to a retailer-named card)", async () => {
+    getTransactionsSinceMock.mockResolvedValue([
+      tx({ payee_name: "Transfer : Amazon Card", transfer_account_id: "acct-1" }),
+    ]);
+    const result = await runBackfill({ fromDate: "2025-01-01" });
+    expect(result.hasUnbackfilled).toBe(false);
+  });
+
   it("skips payees that don't map to a scrape-strategy retailer", async () => {
     getRetailerForPayeeMock.mockReturnValue(null);
     getTransactionsSinceMock.mockResolvedValue([tx({ payee_name: "Mystery Cafe" })]);

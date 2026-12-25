@@ -139,6 +139,7 @@ function backfillEligibility(tx: YnabTransaction): { retailer: string } | null {
   if (tx.subtransactions.length > 0) return null;
   if (tx.amount > 0) return null; // refund / inflow
   if (tx.payee_name === null) return null;
+  if (tx.transfer_account_id) return null; // e.g. paying off an "Amazon Card" account
   const mapping = getRetailerForPayee(tx.payee_name);
   if (!mapping || mapping.strategy !== "scrape") return null;
   return { retailer: mapping.retailer };
