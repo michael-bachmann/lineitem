@@ -9,6 +9,18 @@ import { Icon } from "@lineitem/ui";
  * be pruned freely.
  */
 export const WHATS_NEW: Record<string, ReactNode[]> = {
+  "1.5.0": [
+    <>
+      The category picker now keeps your{" "}
+      <b className="font-semibold text-text">most-used categories</b> at the top, and items that
+      still need a category are listed first.
+    </>,
+    <>Target refunds now look back further, so returns from older orders can match.</>,
+    <>
+      Card payments that YNAB marks as transfers stay out of your queue, and a finished sync no
+      longer closes your window when its tab is the last one open.
+    </>,
+  ],
   "1.4.2": [
     <>
       When Target asks you to{" "}
