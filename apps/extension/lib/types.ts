@@ -89,6 +89,8 @@ export interface YnabTransaction {
   amount: number;
   /** Payee name as it appears in YNAB, e.g. "AMAZON.COM". */
   payee_name: string | null;
+  /** The other account when this is a transfer (e.g. a card payment), else null. */
+  transfer_account_id?: string | null;
   /** YNAB category UUID, or null if uncategorized. */
   category_id: string | null;
   /** Category display name, or null if uncategorized. */

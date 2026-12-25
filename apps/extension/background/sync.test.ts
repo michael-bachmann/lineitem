@@ -123,6 +123,19 @@ describe("performSync — sign-in walls", () => {
   });
 });
 
+describe("performSync — transfers", () => {
+  it("leaves a payment to a retailer-named card out of the queue", async () => {
+    getUnapprovedTransactionsMock.mockResolvedValue([
+      tx({ payee_name: "Transfer : Amazon Card", transfer_account_id: "acct-1" }),
+    ]);
+
+    const result = await performSync();
+
+    expect(result).toEqual({ queue: [] });
+    expect(scrapeMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("performSync — per-retailer isolation", () => {
   it("a retailer whose adapter throws becomes retryable error entries; other retailers and the fast-path cache survive", async () => {
     getUnapprovedTransactionsMock.mockResolvedValue([
