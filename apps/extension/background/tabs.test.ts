@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   navigateTab,
   waitForContentReady,
+  closeRetailerTab,
   awaitPageResult,
   deliverPageResult,
   clearTabPageResults,
@@ -108,6 +109,43 @@ describe("navigateTab", () => {
     await p;
     expect(resolved).toBe(true);
     vi.useRealTimers();
+  });
+});
+
+describe("closeRetailerTab", () => {
+  /** Stub a window (id 3) holding the given tab ids. */
+  function stubWindow(tabIds: number[]) {
+    const remove = vi.fn(async () => {});
+    vi.stubGlobal("browser", {
+      tabs: {
+        get: vi.fn(async (id: number) => {
+          if (!tabIds.includes(id)) throw new Error(`No tab with id: ${id}`);
+          return { id, windowId: 3 };
+        }),
+        query: vi.fn(async ({ windowId }: { windowId: number }) =>
+          windowId === 3 ? tabIds.map((id) => ({ id })) : [],
+        ),
+        remove,
+      },
+    });
+    return remove;
+  }
+
+  it("closes the tab when its window has other tabs", async () => {
+    const remove = stubWindow([7, 8]);
+    await closeRetailerTab(7);
+    expect(remove).toHaveBeenCalledWith(7);
+  });
+
+  it("leaves the tab open when it's the last in its window (closing it would close the window)", async () => {
+    const remove = stubWindow([7]);
+    await closeRetailerTab(7);
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("doesn't throw when the tab is already gone", async () => {
+    stubWindow([8]);
+    await expect(closeRetailerTab(7)).resolves.toBeUndefined();
   });
 });
 

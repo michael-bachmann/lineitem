@@ -4,12 +4,14 @@ import type { AmazonPageResult } from "./page";
 
 // The walk drives the page through @/background/tabs; mock it so we can script a
 // sequence of page results and assert how the adapter coordinates them.
-const { openRetailerTab, awaitPageResult } = vi.hoisted(() => ({
+const { openRetailerTab, closeRetailerTab, awaitPageResult } = vi.hoisted(() => ({
   openRetailerTab: vi.fn(),
+  closeRetailerTab: vi.fn(async () => {}),
   awaitPageResult: vi.fn(),
 }));
 vi.mock("@/background/tabs", () => ({
   openRetailerTab,
+  closeRetailerTab,
   awaitPageResult,
   clearBufferedPageResult: vi.fn(),
 }));
@@ -22,7 +24,6 @@ beforeEach(() => {
     tabs: {
       update: vi.fn(async () => {}),
       sendMessage: vi.fn(async () => {}),
-      remove: vi.fn(async () => {}),
     },
   });
   openRetailerTab.mockResolvedValue({ tabId: 1, weOpenedTab: true });
@@ -166,10 +167,6 @@ describe("amazonAdapter.scrapeMatchedOrders", () => {
 
   it("aborts mid-walk on an aborted signal and still cleans up the tab", async () => {
     const c = charge();
-    const remove = vi.fn(async () => {});
-    vi.stubGlobal("browser", {
-      tabs: { update: vi.fn(async () => {}), sendMessage: vi.fn(async () => {}), remove },
-    });
     queueResults({
       pageKind: "transactions",
       fingerprint: "p1",
@@ -179,6 +176,6 @@ describe("amazonAdapter.scrapeMatchedOrders", () => {
     await expect(
       amazonAdapter.scrapeMatchedOrders([c], { signal: AbortSignal.abort() }),
     ).rejects.toThrow();
-    expect(remove).toHaveBeenCalledWith(1); // finally-block cleanup ran
+    expect(closeRetailerTab).toHaveBeenCalledWith(1); // finally-block cleanup ran
   });
 });

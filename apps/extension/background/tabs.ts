@@ -219,6 +219,22 @@ export async function openRetailerTab(
 }
 
 /**
+ * Close a tab we opened for a scrape — unless it's the last one in its window.
+ * The user may have closed the others mid-scrape, and removing the last tab
+ * closes the whole window (side panel included), which looks like a crash. A
+ * tab left behind is reused by the next scrape.
+ */
+export async function closeRetailerTab(tabId: number): Promise<void> {
+  try {
+    const { windowId } = await browser.tabs.get(tabId);
+    const tabsInWindow = await browser.tabs.query({ windowId });
+    if (tabsInWindow.length > 1) await browser.tabs.remove(tabId);
+  } catch {
+    // Already closed — nothing to clean up.
+  }
+}
+
+/**
  * Navigate an existing tab to `url` and resolve once the NEW page finishes
  * loading. The load listener is attached BEFORE the navigation is issued, and
  * there is deliberately no "already complete?" short-circuit — right after

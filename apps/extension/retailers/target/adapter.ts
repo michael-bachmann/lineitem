@@ -5,7 +5,7 @@ import type {
 import {
   matchByAmountAndDate, cutoffDateFor, NO_MATCH_REASON, READ_FAILED_REASON, THREE_DAYS_MS,
 } from "@/lib/matcher";
-import { openRetailerTab, awaitPageResult, clearBufferedPageResult } from "@/background/tabs";
+import { openRetailerTab, closeRetailerTab, awaitPageResult, clearBufferedPageResult } from "@/background/tabs";
 import { dlog } from "@/lib/debug";
 import { jitteredDelay } from "@/lib/async";
 import {
@@ -582,7 +582,7 @@ export const targetAdapter: RetailerAdapter = {
       }
       throw err;
     } finally {
-      if (weOpenedTab) browser.tabs.remove(tabId).catch(() => {});
+      if (weOpenedTab) void closeRetailerTab(tabId);
     }
   },
 };
