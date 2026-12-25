@@ -318,6 +318,74 @@ describe("targetAdapter.scrapeMatchedOrders (coordinator)", () => {
     expect(res.matched[0]!.charges).toEqual([c]);
   });
 
+  describe("a pending refund reaches back a return window", () => {
+    // Real case: a 12/19 in-store return of an item from an 11/14 online
+    // order. The refund is an invoice on that order, but the list walk stopped
+    // at the first page (its oldest order predates the charge by more than 3
+    // days), so the 11/14 order on the next page was never collected.
+    const recent: RawTargetOrder = { orderId: "NEW", date: "2026-12-01", orderTotalCents: 5000 };
+    const refund = charge({ ynabTransactionId: "yt-r", amountCents: 11541, date: "2026-12-19", isRefund: true });
+
+    it("loads orders older than the charge and matches the refund to its original order", async () => {
+      const original: RawTargetOrder = { orderId: "OLD", date: "2026-11-14", orderTotalCents: 13657 };
+      queueResults(
+        { pageKind: "orders", hasMore: true, fingerprint: "f1", orders: [recent] },
+        { pageKind: "orders", hasMore: false, fingerprint: "f2", orders: [recent, original] },
+        {
+          pageKind: "invoices",
+          orderId: "OLD",
+          invoices: [
+            { invoiceId: "INV1", date: "2026-11-14", amountCents: 13657, isRefund: false },
+            { invoiceId: "REF1", date: "2026-12-19", amountCents: 11541, isRefund: true },
+          ],
+        },
+        {
+          pageKind: "invoice-detail",
+          orderId: "OLD",
+          invoiceId: "REF1",
+          detail: {
+            isRefund: true,
+            items: [{ productId: "P1", title: "Starter Set", unitPriceCents: 10516, quantity: 1, amountCents: 10516 }],
+            itemSubtotalCents: 10516,
+            invoiceTotalCents: 11541,
+            paymentLines: [{ cardLabel: "AmEx", isGiftCard: false, amountCents: 11541 }],
+          },
+        },
+        { pageKind: "order-images", orderId: "OLD", imageMap: {} },
+      );
+
+      const res = await targetAdapter.scrapeMatchedOrders([refund]);
+      expect(res.unmatched).toEqual([]);
+      expect(res.matched).toHaveLength(1);
+      expect(res.matched[0]!.order.orderId).toBe("OLD");
+      expect(res.matched[0]!.order.refund).toEqual({ itemCents: 10516, taxCents: 1025, totalCents: 11541 });
+      expect(res.matched[0]!.charges).toEqual([refund]);
+    });
+
+    it("opens the older orders for the refund only, not for a purchase that is still unmatched", async () => {
+      const purchase = charge({ ynabTransactionId: "yt-p", amountCents: 4695, date: "2026-12-19" });
+      // Placed 29 days before the purchase and above its amount, so it would
+      // pass the purchase pre-filter — but it was only loaded for the refund,
+      // which it is too small to hold.
+      const older: RawTargetOrder = { orderId: "MID", date: "2026-11-20", orderTotalCents: 9929 };
+      queueResults(
+        { pageKind: "orders", hasMore: true, fingerprint: "f1", orders: [recent] },
+        { pageKind: "orders", hasMore: false, fingerprint: "f2", orders: [recent, older] },
+        { pageKind: "invoices", orderId: "NEW", invoices: [] },
+        { pageKind: "orders", hasMore: false, fingerprint: "f2", orders: [recent, older] }, // back on /orders
+        { pageKind: "store-orders", hasMore: false, fingerprint: "s", orders: [] },
+      );
+
+      const res = await targetAdapter.scrapeMatchedOrders([refund, purchase]);
+      expect(res.matched).toEqual([]);
+      expect(res.unmatched).toHaveLength(2);
+      expect(vi.mocked(browser.tabs.update).mock.calls.map(([, props]) => (props as { url: string }).url)).toEqual([
+        "https://www.target.com/orders/NEW/invoices",
+        "https://www.target.com/orders",
+      ]);
+    });
+  });
+
   // Phase 5: in-store purchases. Every scenario below starts with an empty
   // online orders list (phases 1-4 are no-ops), so Phase 5 always runs. Two
   // "orders" results are queued before the in-store ones: the first read and
@@ -556,6 +624,26 @@ describe("targetAdapter.scrapeMatchedOrders (coordinator)", () => {
       expect(res.matched).toHaveLength(1);
       expect(res.matched[0]!.charges).toEqual([refund]);
       expect(res.matched[0]!.order.refund).toEqual({ itemCents: 6250, taxCents: 515, totalCents: 6765 });
+    });
+
+    it("loads receipts older than the refund to reach the one it was returned from", async () => {
+      const refund = charge({ ynabTransactionId: "yt-r", amountCents: 6765, date: "2026-05-02", isRefund: true });
+      // The first page already ends more than 3 days before the refund, and
+      // its receipt is too small to hold it; the original is on the next page.
+      const later: RawTargetStoreOrder = { receiptId: "R9", date: "2026-04-20", totalCents: 500, isRefund: false };
+      queueResults(
+        emptyOnlineOrders,
+        emptyOnlineOrders,
+        { pageKind: "store-orders", orders: [later], hasMore: true, fingerprint: "s0" },
+        { ...mixedStoreOrder, orders: [later, ...mixedStoreOrder.orders] },
+        mixedDetail,
+      );
+
+      const res = await targetAdapter.scrapeMatchedOrders([refund]);
+      expect(res.unmatched).toEqual([]);
+      expect(res.matched).toHaveLength(1);
+      expect(res.matched[0]!.order.orderId).toBe("instore-R4");
+      expect(res.matched[0]!.charges).toEqual([refund]);
     });
 
     it("fails safe (no guess) when more than one remaining charge plausibly matches the return section", async () => {
