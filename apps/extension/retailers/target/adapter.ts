@@ -41,6 +41,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const PREFILTER_BEFORE_MS = 7 * DAY_MS;
 const PREFILTER_AFTER_MS = 45 * DAY_MS;
 
+// A refund has no list row of its own: it hangs off the order or receipt it
+// was returned from, which can be as old as Target's return window (90 days,
+// 120 with a Target Circle Card). The list walk reaches this far back from a
+// refund so that original is among the orders collected.
+const REFUND_LOOKBACK_DAYS = 120;
+
 // A mixed in-store receipt's return section has no independently displayed
 // total (only item prices — see RawTargetStoreDetail). A real refund charge
 // must cover at least the pre-tax item value; this caps how much tax it can
@@ -85,6 +91,19 @@ export class BotCheckRequired extends WalkBlocked {
     super("bot_check", url);
     this.name = "BotCheckRequired";
   }
+}
+
+/**
+ * Where the list walk stops. `purchase` is far enough when every charge is a
+ * purchase, which posts within days of its order; `walk` also reaches back the
+ * return window from the earliest refund.
+ */
+function walkCutoffsFor(charges: YnabCharge[]): { purchase: string; walk: string } {
+  const purchase = cutoffDateFor(charges);
+  const refunds = charges.filter((c) => c.isRefund);
+  if (refunds.length === 0) return { purchase, walk: purchase };
+  const refund = cutoffDateFor(refunds, REFUND_LOOKBACK_DAYS);
+  return { purchase, walk: refund < purchase ? refund : purchase };
 }
 
 /**
@@ -316,7 +335,9 @@ export const targetAdapter: RetailerAdapter = {
       }
 
       // Phase 1: walk the orders list (paginate Load more) until past cutoff.
-      const orders = await collectOrders(tabId, first, charges, maxPages, signal, onScrapeProgress);
+      const { orders, refundOnlyFrom } = await collectOrders(
+        tabId, first, charges, maxPages, signal, onScrapeProgress,
+      );
       console.info(`[target] phase 1: ${orders.length} orders in the window`);
 
       // Phase 2: for orders that could contain a still-unmatched charge, read the
@@ -333,10 +354,14 @@ export const targetAdapter: RetailerAdapter = {
       const consumedInvoices = new Set<string>(); // `${orderId}/${invoiceId}`
       const invoiceListCache = new Map<string, RawTargetInvoice[]>(); // orderId → invoices
 
-      for (const order of orders) {
+      for (const [i, order] of orders.entries()) {
         if (remaining.length === 0) break;
         signal?.throwIfAborted();
-        if (!orderMightMatch(order, remaining)) continue;
+        // Orders loaded only to reach a refund's original are opened for
+        // refunds alone — otherwise an in-store purchase still unmatched here
+        // would open every one of them placed in the 45 days before it.
+        const openFor = i < refundOnlyFrom ? remaining : remaining.filter((c) => c.isRefund);
+        if (!orderMightMatch(order, openFor)) continue;
 
         let invoices: RawTargetInvoice[];
         try {
@@ -691,10 +716,13 @@ async function collectOrders(
   maxPages: number,
   signal?: AbortSignal,
   onProgress?: (event: ScrapeProgress) => void,
-): Promise<RawTargetOrder[]> {
-  const cutoff = cutoffDateFor(charges);
+): Promise<{ orders: RawTargetOrder[]; refundOnlyFrom: number }> {
+  const { purchase: purchaseCutoff, walk: cutoff } = walkCutoffsFor(charges);
   let result: TargetPageResult | null = first;
   let orders: RawTargetOrder[] = first.orders;
+  // Index of the first order loaded only because a refund kept the walk going
+  // past where purchases alone would have stopped it.
+  let refundOnlyFrom: number | null = null;
 
   for (let page = 0; page < maxPages; page++) {
     signal?.throwIfAborted();
@@ -718,6 +746,7 @@ async function collectOrders(
       (min, o) => (o.date && o.date < min ? o.date : min),
       "9999-12-31",
     );
+    if (oldest < purchaseCutoff) refundOnlyFrom ??= orders.length;
     if (oldest < cutoff) {
       console.info(`[target] phase 1 stop: reached date cutoff at ${orders.length} orders`);
       break;
@@ -736,7 +765,7 @@ async function collectOrders(
     throwIfWall(result, ordersUrl());
   }
 
-  return orders;
+  return { orders, refundOnlyFrom: refundOnlyFrom ?? orders.length };
 }
 
 /** Await the next orders list (or a wall). `prevFingerprint` ignores a
@@ -769,7 +798,9 @@ async function collectStoreOrders(
   signal?: AbortSignal,
   onProgress?: (event: ScrapeProgress) => void,
 ): Promise<RawTargetStoreOrder[]> {
-  const cutoff = cutoffDateFor(charges);
+  // No refund-only split needed here: the in-store pre-filters already hold a
+  // purchase to receipts within 3 days of it.
+  const cutoff = walkCutoffsFor(charges).walk;
   let result: TargetPageResult | null = first;
   let orders: RawTargetStoreOrder[] = first.orders;
 

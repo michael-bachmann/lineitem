@@ -94,15 +94,15 @@ function cleanPairs(
     : [];
 }
 
-/** Earliest date in the set, minus 3 days. Used to stop paginating. */
-export function cutoffDateFor(items: { date: string }[]): string {
+/** Earliest date in the set, minus `daysBefore` days. Used to stop paginating. */
+export function cutoffDateFor(items: { date: string }[], daysBefore = 3): string {
   if (items.length === 0) return "1970-01-01";
   const earliest = items.reduce(
     (min, item) => (item.date < min ? item.date : min),
     items[0]!.date,
   );
   const cutoff = new Date(earliest);
-  cutoff.setDate(cutoff.getDate() - 3);
+  cutoff.setDate(cutoff.getDate() - daysBefore);
   return cutoff.toISOString().slice(0, 10);
 }
 
