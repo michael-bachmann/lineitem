@@ -29,6 +29,10 @@ export const BotCheck: Story = {
   args: { blocked: [{ retailer: "target", reason: "bot_check", count: 2 }] },
 };
 
+export const BotCheckAmazon: Story = {
+  args: { blocked: [{ retailer: "amazon", reason: "bot_check", count: 2 }] },
+};
+
 export const Both: Story = {
   args: {
     blocked: [

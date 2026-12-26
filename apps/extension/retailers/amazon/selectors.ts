@@ -60,6 +60,10 @@ export const SELECTORS = {
   // popovers on the page; we identify ours by presence of "Refund Total"
   // in the encoded content.
   refundSummaryTrigger: "[data-a-popover]",
+
+  // Amazon's "I am human" bot check: a full page (a checkbox and a "Continue
+  // shopping" button, inside the normal nav) served in place of the one asked for.
+  botCheck: "#tmms-challenge",
 } as const;
 
 export const ASIN_REGEX = /\/(?:dp|gp\/product)\/([A-Z0-9]{10})/;
@@ -67,6 +71,11 @@ export const ASIN_REGEX = /\/(?:dp|gp\/product)\/([A-Z0-9]{10})/;
 // well as `/ap/signin/...`. Match the segment when followed by `/`, `?`, or
 // end-of-string so a logged-out redirect is detected rather than scraped.
 export const AUTH_PAGE_REGEX = /\/ap\/(signin|challenge|cvf)(?:[/?]|$)/i;
+
+/** Whether Amazon served its "I am human" bot check instead of this page. */
+export function isBotCheckShowing(doc: Document): boolean {
+  return doc.querySelector(SELECTORS.botCheck) !== null;
+}
 
 export const TRANSACTIONS_URL =
   "https://www.amazon.com/cpe/yourpayments/transactions";

@@ -1,5 +1,6 @@
 import type {
   RetailerAdapter,
+  RetailerBlock,
   ScrapedOrder,
   ScrapedItem,
   ScrapeProgress,
@@ -8,6 +9,7 @@ import type {
 } from "@/lib/types";
 import { assignByAmountAndDate, cutoffDateFor, NO_MATCH_REASON, READ_FAILED_REASON } from "@/lib/matcher";
 import { dlog, isDebugEnabled } from "@/lib/debug";
+import { jitteredDelay } from "@/lib/async";
 import { openRetailerTab, closeRetailerTab, awaitPageResult, clearBufferedPageResult } from "@/background/tabs";
 import { orderDetailUrl, TRANSACTIONS_URL } from "@/retailers/amazon/selectors";
 import type { AmazonPageResult } from "@/retailers/amazon/page";
@@ -41,15 +43,15 @@ export const amazonAdapter: RetailerAdapter = {
 
     try {
       // Phase 1: paginate the transactions list and match charges to order-linked
-      // rows. A `login` result here means the session is signed out.
-      const { matchedPairs, unmatchedCharges, signedOut } = await paginateAndMatch(
+      // rows. A wall here (signed out, or the bot check) means nothing is readable.
+      const { matchedPairs, unmatchedCharges, wall } = await paginateAndMatch(
         tabId,
         charges,
         maxPages,
         onScrapeProgress,
       );
-      if (signedOut) {
-        return { matched: [], unmatched: [], blocked: { reason: "signed_out", charges } };
+      if (wall) {
+        return { matched: [], unmatched: [], blocked: { ...wall, charges } };
       }
 
       // Phase 2: one detail-page scrape per matched order.
@@ -79,12 +81,13 @@ export const amazonAdapter: RetailerAdapter = {
           continue;
         }
 
-        if (result.kind === "signed_out") {
-          // The session dropped mid-walk. Keep what we assembled; everything not
-          // yet matched becomes one sign-in wall (a re-run reads the rest).
+        if (result.kind === "wall") {
+          // The session dropped, or Amazon showed its bot check, mid-walk. Stop:
+          // every further page would only hit it again. Keep what we assembled;
+          // everything not yet matched becomes one block (a re-run reads the rest).
           const done = new Set(matchedOrders.flatMap((m) => m.charges.map((c) => c.ynabTransactionId)));
           const blockedCharges = charges.filter((c) => !done.has(c.ynabTransactionId));
-          return { matched: matchedOrders, unmatched: [], blocked: { reason: "signed_out", charges: blockedCharges } };
+          return { matched: matchedOrders, unmatched: [], blocked: { ...result.wall, charges: blockedCharges } };
         }
         if (result.kind === "error") {
           console.warn(`[amazon] order ${orderId} not scraped: ${result.reason}`);
@@ -126,11 +129,21 @@ export const amazonAdapter: RetailerAdapter = {
  *  Sync's natural cutoff (`cutoffDateFor`) short-circuits well before this. */
 const DEFAULT_MAX_PAGES = 10;
 
+// Pacing: the walk pauses before each step that makes Amazon load something (an
+// order page, a scroll for more transactions), so pages are read at a browsing
+// pace instead of back-to-back. Same numbers as Target's walk. Each step waits
+// PACE_MS plus up to PACE_JITTER_MS.
+const PACE_MS = 1_000;
+const PACE_JITTER_MS = 1_500;
+
+/** A page only the user can get past: sign-in, or the bot check. */
+type Wall = Omit<RetailerBlock, "charges">;
+
 interface PaginateResult {
   matchedPairs: [YnabCharge, RawTransaction][];
   unmatchedCharges: YnabCharge[];
-  /** The transactions list redirected to sign-in — nothing is readable. */
-  signedOut?: boolean;
+  /** The transactions list hit a wall — nothing is readable. */
+  wall?: Wall;
 }
 
 async function paginateAndMatch(
@@ -166,10 +179,14 @@ async function paginateAndMatch(
       console.warn(`[amazon] pagination stopped after ${pagesWalked} page(s): next page did not arrive in time`);
       break;
     }
-    // The await predicate only resolves to a transactions or login page; anything
-    // else (login included) means the list isn't readable — surface signed out.
+    // The await predicate only resolves to a transactions page or a wall; anything
+    // else but the bot check (login included) means signed out.
     if (page.pageKind !== "transactions") {
-      return { matchedPairs: allMatched, unmatchedCharges: remaining, signedOut: true };
+      const wall: Wall =
+        page.pageKind === "bot-check"
+          ? { reason: "bot_check", url: TRANSACTIONS_URL }
+          : { reason: "signed_out" };
+      return { matchedPairs: allMatched, unmatchedCharges: remaining, wall };
     }
     pagesWalked++;
 
@@ -240,7 +257,7 @@ async function paginateAndMatch(
     // rows that arrived (the list grows in place — there is no pager). We await a
     // transactions result whose fingerprint differs (or a login wall).
     const prevFingerprint = page.fingerprint;
-    turnPage(tabId);
+    await turnPage(tabId);
     // Wait at the default timeout. We deliberately don't cap it tighter: dropping
     // later rows silently is worse than a rare slow scroll. The end of the list
     // arrives as an empty result, which the loop breaks on above.
@@ -252,7 +269,7 @@ async function paginateAndMatch(
 }
 
 /**
- * Await the next transactions page (or a login wall). `prevFingerprint` guards
+ * Await the next transactions page (or a login / bot-check wall). `prevFingerprint` guards
  * against reading the same page twice: pass the page we just processed so a
  * re-render is ignored and only a real page turn (or login) resolves; pass null
  * for the first read. Returns null on timeout — the caller keeps partial matches
@@ -267,6 +284,7 @@ async function awaitTransactionsPage(
       tabId,
       (r) =>
         r.pageKind === "login" ||
+        r.pageKind === "bot-check" ||
         (r.pageKind === "transactions" && (prevFingerprint === null || r.fingerprint !== prevFingerprint)),
     );
   } catch {
@@ -281,13 +299,13 @@ async function awaitTransactionsPage(
 type ScrapeOrderResult =
   | { kind: "ok"; items: ScrapedItem[]; subtotalCents: number; refund: ScrapedOrder["refund"] }
   | { kind: "error"; reason: string }
-  | { kind: "signed_out" };
+  | { kind: "wall"; wall: Wall };
 
 /**
  * Read an order, retrying once on a transient failure. A detail page that didn't
  * paint in time (no subtotal yet, or an await timeout) usually succeeds on a
  * fresh navigation, so one cheap retry absorbs the run-to-run flakiness that
- * otherwise drops a few orders. A `signed_out` result and a successful read both
+ * otherwise drops a few orders. A `wall` result and a successful read both
  * return immediately — only "error"/throw is worth retrying.
  */
 async function scrapeOrderWithRetry(tabId: number, orderId: string): Promise<ScrapeOrderResult> {
@@ -311,12 +329,17 @@ async function scrapeOrder(tabId: number, orderId: string): Promise<ScrapeOrderR
   // (we arrive from the transactions list or another order), so the navigation
   // always reloads the page and the fresh content script self-describes — no
   // explicit DESCRIBE needed here, unlike the first transactions read.
-  navigate(tabId, orderDetailUrl(orderId));
+  const url = orderDetailUrl(orderId);
+  await navigate(tabId, url);
   const summary = await awaitPageResult<AmazonPageResult>(
     tabId,
-    (r) => r.pageKind === "login" || (r.pageKind === "order-summary" && r.orderId === orderId),
+    (r) =>
+      r.pageKind === "login" ||
+      r.pageKind === "bot-check" ||
+      (r.pageKind === "order-summary" && r.orderId === orderId),
   );
-  if (summary.pageKind === "login") return { kind: "signed_out" };
+  if (summary.pageKind === "login") return { kind: "wall", wall: { reason: "signed_out" } };
+  if (summary.pageKind === "bot-check") return { kind: "wall", wall: { reason: "bot_check", url } };
   if (summary.pageKind !== "order-summary") return { kind: "error", reason: READ_FAILED_REASON };
   if (summary.subtotalCents === null) return { kind: "error", reason: amazonErrorMessage("missing_subtotal") };
 
@@ -343,14 +366,21 @@ function toScrapedItem(raw: RawItem): ScrapedItem {
   };
 }
 
-/** Fire-and-forget triggers — the page answers with a PAGE_RESULT, not a reply. */
-function navigate(tabId: number, url: string): void {
+/** Fire-and-forget triggers — the page answers with a PAGE_RESULT, not a reply.
+ *  The ones that make Amazon load something pause first (see PACE_MS);
+ *  describe() only re-reads the page already on screen, so it doesn't. */
+function pace(): Promise<void> {
+  return jitteredDelay(PACE_MS, PACE_JITTER_MS);
+}
+async function navigate(tabId: number, url: string): Promise<void> {
+  await pace();
   browser.tabs.update(tabId, { url }).catch(() => {});
 }
 function describe(tabId: number): void {
   browser.tabs.sendMessage(tabId, { type: "DESCRIBE" }).catch(() => {});
 }
-function turnPage(tabId: number): void {
+async function turnPage(tabId: number): Promise<void> {
+  await pace();
   browser.tabs.sendMessage(tabId, { type: "NEXT_PAGE" }).catch(() => {});
 }
 
