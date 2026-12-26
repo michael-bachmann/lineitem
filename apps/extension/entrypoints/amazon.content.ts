@@ -6,7 +6,7 @@ import {
   extractItemsSubtotal,
   parseRefundSummary,
 } from "@/retailers/amazon/scraper";
-import { SELECTORS } from "@/retailers/amazon/selectors";
+import { SELECTORS, isBotCheckShowing } from "@/retailers/amazon/selectors";
 import {
   detectAmazonPageKind,
   transactionsFingerprint,
@@ -53,6 +53,10 @@ let reportedRows = 0;
 
 /** Detect the page, wait for its meaningful DOM, parse, and report one result. */
 async function describe(): Promise<void> {
+  // Checked before the URL: the check can stand in for any page. It arrives as
+  // the page itself (not over it, later), so one look on load is enough.
+  if (isBotCheckShowing(document)) return post({ pageKind: "bot-check" });
+
   const kind = detectAmazonPageKind(window.location.href);
   switch (kind) {
     case "login":

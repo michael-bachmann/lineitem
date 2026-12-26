@@ -1,5 +1,5 @@
 import type { BlockedRetailer } from "@/lib/types";
-import { retailerLabel } from "@/lib/registry";
+import { botCheckLabel, retailerLabel } from "@/lib/registry";
 import { plural } from "@/lib/intl";
 import { Button, Icon } from "@lineitem/ui";
 
@@ -12,7 +12,7 @@ function title(b: BlockedRetailer): string {
 function subtitle(b: BlockedRetailer): string {
   const charges = `${b.count} ${plural(b.count, { one: "charge", other: "charges" })}`;
   if (b.reason === "bot_check") {
-    return `${retailerLabel(b.retailer)} paused to check you’re not a bot, so ${charges} couldn’t be read. Complete its “Press & hold” check, then tap Sync.`;
+    return `${retailerLabel(b.retailer)} paused to check you’re not a bot, so ${charges} couldn’t be read. Complete its ${botCheckLabel(b.retailer)} check, then tap Sync.`;
   }
   return b.reason === "step_up"
     ? `${retailerLabel(b.retailer)} needs a quick re-sign-in to read ${charges}. Sign in, then tap Sync.`

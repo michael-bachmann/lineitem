@@ -410,7 +410,7 @@ export interface RetailerAdapter {
  *  `signed_out`: the session isn't authenticated at all. `step_up`:
  *  authenticated, but the retailer forced a fresh sign-in to view a gated page
  *  mid-walk (Target invoices). `bot_check`: the retailer interrupted a page with
- *  a "confirm you're human" check (Target's "Press & hold"). */
+ *  a "confirm you're human" check (Target's "Press & hold", Amazon's "I am human"). */
 export type RetailerBlockReason = "signed_out" | "step_up" | "bot_check";
 
 /** A wall a retailer scrape hit, plus the charges it left unreadable. */

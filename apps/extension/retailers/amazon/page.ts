@@ -13,9 +13,14 @@ export type RefundSummary = { itemCents: number; taxCents: number; totalCents: n
  *
  * `login` is reported for any auth/step-up page, so a sign-in wall hit mid-walk
  * surfaces as an ordinary result instead of a lost reply or a timeout.
+ *
+ * `bot-check` is reported, from any page, when Amazon served its "I am human"
+ * check instead of the page's content — the adapter stops the walk there and
+ * leaves the check for the user.
  */
 export type AmazonPageResult =
   | { pageKind: "login" }
+  | { pageKind: "bot-check" }
   | {
       pageKind: "transactions";
       /** Identifies this page's content so the adapter can tell a real page turn
