@@ -59,6 +59,30 @@ describe("planEviction", () => {
     ]);
   });
 
+  it("evicts an incoming row that is older than everything in a full category", () => {
+    const existing = Array.from({ length: PER_CATEGORY_CAP }, (_, i) =>
+      row(`amazon:item${i}`, "cat1", `2026-01-${String(i + 1).padStart(2, "0")}T00:00:00Z`),
+    );
+    const incoming = [row("amazon:OLD", "cat1", "2025-06-01")];
+    expect(planEviction(existing, incoming, PER_CATEGORY_CAP).toDelete).toEqual(["amazon:OLD"]);
+  });
+
+  it("orders a backfilled date (YYYY-MM-DD) against approval timestamps", () => {
+    const existing = [
+      row("amazon:sameDay", "cat1", "2026-05-20T09:00:00.000Z"),
+      row("amazon:dayBefore", "cat1", "2026-05-19T23:59:59.999Z"),
+      row("amazon:dayAfter", "cat1", "2026-05-21T00:00:00.000Z"),
+    ];
+    const incoming = [row("amazon:backfilled", "cat1", "2026-05-20")];
+    expect(planEviction(existing, incoming, 2).toDelete).toEqual(["amazon:dayBefore", "amazon:backfilled"]);
+  });
+
+  it("counts a product that is in the batch twice once", () => {
+    const existing = [row("amazon:A", "cat1", "2026-01-01")];
+    const incoming = [row("amazon:B", "cat1", "2026-01-02"), row("amazon:B", "cat1", "2026-01-02")];
+    expect(planEviction(existing, incoming, 2).toDelete).toEqual([]);
+  });
+
   it("ignores rows in other categories when computing overflow", () => {
     const existing = [
       ...Array.from({ length: PER_CATEGORY_CAP }, (_, i) =>

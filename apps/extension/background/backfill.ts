@@ -305,7 +305,7 @@ async function runForRetailer(
       // AllocatedTransaction is the dedup marker for re-runs — writing it
       // before learn would let a learn failure leave a tx marked "processed"
       // with nothing actually learned.
-      await learnFromApproval(ctx.planId, retailerId, outcome.entries);
+      await learnFromApproval(ctx.planId, retailerId, outcome.entries, outcome.allocated.date);
       await putAllocatedTransactions([outcome.allocated]);
       totals.matched += 1;
       totals.itemsWritten += outcome.entries.length;

@@ -33,27 +33,27 @@ describe("jitteredDelay", () => {
 });
 
 describe("mapSeries", () => {
-  it("maps in order and passes the index", async () => {
-    const result = await mapSeries(["a", "b", "c"], async (item, i) => `${i}:${item}`);
-    expect(result).toEqual(["0:a", "1:b", "2:c"]);
+  it("maps in order", async () => {
+    const result = await mapSeries(["a", "b", "c"], async (item) => item.toUpperCase());
+    expect(result).toEqual(["A", "B", "C"]);
   });
 
   it("awaits each call before starting the next (no overlap)", async () => {
     const events: string[] = [];
     const defer = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-    await mapSeries([30, 10, 0], async (ms, i) => {
-      events.push(`start ${i}`);
+    await mapSeries([30, 10, 0], async (ms) => {
+      events.push(`start ${ms}`);
       await defer(ms);
-      events.push(`end ${i}`);
+      events.push(`end ${ms}`);
     });
 
     // If they ran concurrently the shorter delays would finish first and
     // interleave; sequential execution keeps every start/end strictly paired.
     expect(events).toEqual([
+      "start 30", "end 30",
+      "start 10", "end 10",
       "start 0", "end 0",
-      "start 1", "end 1",
-      "start 2", "end 2",
     ]);
   });
 

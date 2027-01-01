@@ -51,7 +51,8 @@ export interface ProductEmbedding {
   title: string;
   /** 384-dim L2-normalized embedding vector. */
   embedding: Float32Array;
-  /** ISO datetime — last time this product was approved. Drives eviction. */
+  /** When this product was last approved (ISO datetime) or, from backfill, last
+   *  bought (YYYY-MM-DD) — whichever is later. Drives eviction. */
   lastSeen: string;
 }
 

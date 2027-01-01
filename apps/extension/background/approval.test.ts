@@ -328,32 +328,19 @@ describe("learnFromApproval writes both stores", () => {
     expect(learnedStore.get("fake-plan:amazon:Y")?.categoryId).toBe("cat-new");
   });
 
-  it("emits a single progress event when entries fit in one embedding chunk", async () => {
-    const entries = [
-      { productId: "A", title: "Apple", categoryId: "cat-1" },
-      { productId: "B", title: "Bread", categoryId: "cat-1" },
-    ];
-    const events: { index: number; total: number }[] = [];
-    await learnFromApproval("fake-plan", "amazon", entries, (e) => events.push(e));
-    expect(events).toEqual([{ index: 2, total: 2 }]);
-  });
-
-  it("emits progress at chunk boundaries for batches larger than the chunk size", async () => {
-    // 60 entries with chunk size 25 → events at 25, 50, 60.
-    const entries = Array.from({ length: 60 }, (_, i) => ({
+  it("loses only the failed chunk's embeddings when one chunk can't be embedded", async () => {
+    // 30 entries with chunk size 25 → the first 25 fail, the last 5 don't.
+    embedBatchMock.mockRejectedValueOnce(new Error("model hiccup"));
+    const entries = Array.from({ length: 30 }, (_, i) => ({
       productId: `P${i}`,
       title: `Item ${i}`,
       categoryId: "cat-1",
     }));
-    const events: { index: number; total: number }[] = [];
-    await learnFromApproval("fake-plan", "amazon", entries, (e) => events.push(e));
-    expect(events).toEqual([
-      { index: 25, total: 60 },
-      { index: 50, total: 60 },
-      { index: 60, total: 60 },
+    await learnFromApproval("fake-plan", "amazon", entries);
+    expect(learnedStore.size).toBe(30);
+    expect([...embeddingStore.values()].map((r) => r.title)).toEqual([
+      "Item 25", "Item 26", "Item 27", "Item 28", "Item 29",
     ]);
-    // The cumulative final index always equals total — drives 100% in the UI.
-    expect(events.at(-1)?.index).toBe(60);
   });
 
   it("evicts the oldest embedding in a category when writing would exceed cap=50 (cache rows untouched)", async () => {
@@ -394,6 +381,37 @@ describe("learnFromApproval writes both stores", () => {
       planId: "fake-plan",
       categoryId: "cat-household",
     });
+  });
+});
+
+describe("learnFromApproval — last-seen date", () => {
+  const learn = (productId: string, lastSeen?: string, categoryId = "cat-1") =>
+    learnFromApproval("fake-plan", "amazon", [{ productId, title: productId, categoryId }], lastSeen);
+  const embedding = (productId: string) => embeddingStore.get(`fake-plan:amazon:${productId}`);
+
+  it("defaults to now, and uses the given date otherwise", async () => {
+    const before = new Date().toISOString();
+    await learn("A");
+    await learn("B", "2026-01-15");
+    expect(embedding("A")!.lastSeen >= before).toBe(true);
+    expect(embedding("B")!.lastSeen).toBe("2026-01-15");
+  });
+
+  it("keeps a full category's newest items when learning newest to oldest", async () => {
+    // 60 items, one a day, learned in the order a retailer lists them.
+    const dates = Array.from({ length: 60 }, (_, i) =>
+      new Date(Date.UTC(2026, 5, 30 - i)).toISOString().slice(0, 10),
+    );
+    for (const date of dates) await learn(date, date);
+    expect([...embeddingStore.values()].map((r) => r.title)).toEqual(dates.slice(0, 50));
+  });
+
+  it("doesn't move a product's date back when an older order has it too", async () => {
+    await learn("A", "2026-06-01");
+    await learn("A", "2026-01-15", "cat-2");
+    // The category is still whichever was learned last.
+    expect(embedding("A")).toMatchObject({ lastSeen: "2026-06-01", categoryId: "cat-2" });
+    expect(learnedStore.get("fake-plan:amazon:A")!.categoryId).toBe("cat-2");
   });
 });
 

@@ -24,7 +24,7 @@ const {
       _planId: string,
       _retailer: string,
       _entries: readonly { productId: string; title: string; categoryId: string }[],
-      _onProgress?: (p: { index: number; total: number }) => void,
+      _lastSeen?: string,
     ) => {},
   ),
   verifyScrapeMock: vi.fn(),
@@ -119,6 +119,7 @@ beforeEach(() => {
         allocatedTx({
           ynabTransactionId: c.ynabTransactionId,
           orderKey: `${order.retailer}:${order.orderId}`,
+          date: c.date,
           amountCents: c.amountCents,
           items: order.items.map((it) => ({ ...it, allocatedCents: 0 })),
         }),
@@ -754,6 +755,18 @@ describe("runBackfill — saves each order as it is read", () => {
       failed: 0,
       byRetailer: [{ retailer: "amazon", matched: 1, blocked: "signed_out" }],
     });
+  });
+
+  it("learns each order as of its transaction's date", async () => {
+    getTransactionsSinceMock.mockResolvedValue([
+      tx({ id: "tx-1", date: "2026-04-01" }),
+      tx({ id: "tx-2", date: "2025-09-15" }),
+    ]);
+    readOneByOne(() => {});
+
+    await runBackfill({ fromDate: "2025-01-01" });
+
+    expect(learnFromApprovalMock.mock.calls.map((args) => args[3])).toEqual(["2026-04-01", "2025-09-15"]);
   });
 
   it("learns against the plan the run started on, even if the plan changes mid-run", async () => {
