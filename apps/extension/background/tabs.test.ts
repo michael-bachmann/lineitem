@@ -10,6 +10,7 @@ import {
   clearTabPageResults,
   clearBufferedPageResult,
 } from "./tabs";
+import { isAmazonOrderPage } from "@/retailers/amazon/page";
 
 /** Minimal browser.tabs mock with a controllable onUpdated event. `get` returns
  *  a STALE "complete" status to mimic Firefox reporting the previous page as
@@ -173,7 +174,6 @@ describe("openRetailerTab", () => {
 
   it.each([
     ["an Amazon checkout", "https://www.amazon.com/gp/buy/spc/handlers/display.html", TRANSACTIONS],
-    ["an Amazon order page", "https://www.amazon.com/gp/css/summary/edit.html?orderID=1", TRANSACTIONS],
     ["a Target cart", "https://www.target.com/cart", ORDERS],
     ["a path that only starts like the order pages", "https://www.target.com/orders-help", ORDERS],
     ["a login page that will return to the order pages", "https://www.target.com/login?redirect=/orders/", ORDERS],
@@ -188,6 +188,24 @@ describe("openRetailerTab", () => {
 
     await closeRetailerTab(result!.tabId, true);
     expect(open.map((t) => [t.id, t.url])).toEqual([[theirs, url]]);
+  });
+
+  it("reuses a tab on a page the retailer says is one of its order pages", async () => {
+    const { open } = stubBrowserTabs(
+      { url: "https://www.amazon.com/gp/cart/view.html", active: true },
+      { url: "https://www.amazon.com/gp/css/summary/edit.html?orderID=1" },
+    );
+    await expect(openRetailerTab(TRANSACTIONS, isAmazonOrderPage)).resolves.toEqual({
+      tabId: open[1]!.id, weOpenedTab: false,
+    });
+  });
+
+  it("leaves a tab alone that's headed for an order-page path on another site", async () => {
+    const { open } = stubBrowserTabs({
+      url: TRANSACTIONS, pendingUrl: "https://example.com/gp/css/summary/edit.html", status: "loading",
+    });
+    const result = await openRetailerTab(TRANSACTIONS, isAmazonOrderPage);
+    expect(result).toEqual({ tabId: open[1]!.id, weOpenedTab: true });
   });
 
   it.each([

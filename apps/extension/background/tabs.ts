@@ -192,13 +192,12 @@ export async function waitForContentReady(
  *  only: a scrape can't outlive the service worker that holds this. */
 const tabsInUse = new Set<number>();
 
-/** Whether `url` is `startUrl` or a page below it. Compares origin and path, so
+/** Whether `url` is `startUrl` or a page below it. Compares paths, so
  *  `/orders-help`, or a login page with `/orders` in its query, doesn't count. */
-function isAtOrBelow(url: string | undefined, startUrl: string): boolean {
-  if (!url) return false;
-  const { origin, pathname } = new URL(url);
-  const start = new URL(startUrl);
-  return origin === start.origin && (pathname === start.pathname || pathname.startsWith(`${start.pathname}/`));
+function isAtOrBelow(url: string, startUrl: string): boolean {
+  const { pathname } = new URL(url);
+  const startPath = new URL(startUrl).pathname;
+  return pathname === startPath || pathname.startsWith(`${startPath}/`);
 }
 
 /**
@@ -206,19 +205,23 @@ function isAtOrBelow(url: string | undefined, startUrl: string): boolean {
  * `closeRetailerTab`. Reuses an open tab only if it's already on the retailer's
  * order pages and no other scrape is using it. Any other tab is the user's (a
  * cart, a checkout) and is left alone: the scrape opens its own in the background.
+ *
+ * `isOrderPage` says which pages on `startUrl`'s site are order pages. Every page
+ * the walk ends on should count, or the tab can't be reused by the next scrape.
  */
 export async function openRetailerTab(
   startUrl: string,
+  isOrderPage = (url: string) => isAtOrBelow(url, startUrl),
 ): Promise<{ tabId: number; weOpenedTab: boolean } | null> {
-  const domain = new URL(startUrl).hostname;
+  const { hostname: domain, origin } = new URL(startUrl);
   const existingTabs = await browser.tabs.query({ url: `*://*.${domain}/*` });
   dlog("tabs", `${existingTabs.length} candidate tab(s) for ${domain}`,
     existingTabs.map((t) => ({ id: t.id, url: t.url })));
   // `url` is the last page that committed; `pendingUrl` (Chrome only) is where a
   // tab still loading is headed.
+  const reusableAt = (url?: string) => !!url && new URL(url).origin === origin && isOrderPage(url);
   const idle = existingTabs.filter((t) =>
-    t.id !== undefined && !tabsInUse.has(t.id)
-    && isAtOrBelow(t.url, startUrl) && isAtOrBelow(t.pendingUrl ?? t.url, startUrl));
+    t.id !== undefined && !tabsInUse.has(t.id) && reusableAt(t.url) && reusableAt(t.pendingUrl ?? t.url));
   // Prefer one in front: Target's in-store list never loads in a hidden tab.
   const reused = idle.find((t) => t.active) ?? idle[0];
 
@@ -250,9 +253,10 @@ export async function openRetailerTab(
  * End a scrape's use of its tab, closing it if the scrape opened it — unless
  * it's the last one in its window. The user may have closed the others
  * mid-scrape, and removing the last tab closes the whole window (side panel
- * included), which looks like a crash. The next scrape reuses a tab left behind
- * on the order pages. One left anywhere else stays, but they don't pile up: with
- * it in the window, the next scrape's tab isn't the last and gets closed.
+ * included), which looks like a crash. The next scrape reuses a tab left behind,
+ * unless it ended off the order pages (at a sign-in page). That one stays, but
+ * they don't pile up: with it in the window, the next scrape's tab isn't the last
+ * and gets closed.
  */
 export async function closeRetailerTab(tabId: number, weOpenedTab: boolean): Promise<void> {
   if (weOpenedTab) {

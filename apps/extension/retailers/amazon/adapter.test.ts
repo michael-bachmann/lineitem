@@ -17,6 +17,7 @@ vi.mock("@/background/tabs", () => ({
 }));
 
 import { amazonAdapter } from "./adapter";
+import { isAmazonOrderPage } from "./page";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -196,6 +197,12 @@ describe("amazonAdapter.scrapeMatchedOrders", () => {
       amazonAdapter.scrapeMatchedOrders([c], { signal: AbortSignal.abort() }),
     ).rejects.toThrow();
     expect(closeRetailerTab).toHaveBeenCalledWith(1, true); // finally-block cleanup ran
+  });
+
+  it("lets a scrape reuse a tab on any page the walk opens, not just the transactions list", async () => {
+    queueResults({ pageKind: "login" });
+    await amazonAdapter.scrapeMatchedOrders([charge()]);
+    expect(openRetailerTab).toHaveBeenCalledWith(amazonAdapter.startUrl, isAmazonOrderPage);
   });
 
   it("releases a reused tab when the scrape ends, so a later one can use it", async () => {
