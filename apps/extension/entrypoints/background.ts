@@ -9,7 +9,7 @@ import { approveTransaction, approveBatch } from "@/background/approval";
 import { ensureModelLoaded } from "@/background/embedder";
 import { runBackfill } from "@/background/backfill";
 import { getAdapter } from "@/retailers/registry";
-import { openRetailerTab, initPageResultListener } from "@/background/tabs";
+import { showRetailerPage, initPageResultListener } from "@/background/tabs";
 import { markVersionSeen } from "@/lib/whats-new";
 import { dlog } from "@/lib/debug";
 import type { MessageBroadcast, MessageRequest } from "@/lib/types";
@@ -257,11 +257,10 @@ async function handleMessage(message: MessageRequest): Promise<unknown> {
         // back to the retailer's normal start URL (signed-out, which redirects
         // to login on its own).
         const destination = message.url ?? getAdapter(message.retailer).startUrl;
-        const result = await openRetailerTab(destination);
         // Foreground the tab so the user can sign in. Resume is manual (they tap
         // Sync afterward) — once signed in, the profile-level cookies make any
         // later scrape authed regardless of which tab it uses.
-        if (result) await browser.tabs.update(result.tabId, { active: true });
+        await showRetailerPage(destination);
         return { ok: true };
       } catch (e) {
         return { error: e instanceof Error ? e.message : "Failed to open retailer" };

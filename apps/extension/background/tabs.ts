@@ -188,49 +188,99 @@ export async function waitForContentReady(
   }
 }
 
-/** Find or create a tab for the given retailer URL. Reuses existing tabs on the same domain. */
-export async function openRetailerTab(
-  startUrl: string,
-): Promise<{ tabId: number; weOpenedTab: boolean } | null> {
-  const domain = new URL(startUrl).hostname;
-  const existingTabs = await browser.tabs.query({ url: `*://*.${domain}/*` });
-  dlog("tabs", `${existingTabs.length} candidate tab(s) for ${domain}`,
-    existingTabs.map((t) => ({ id: t.id, url: t.url })));
-  const tab = existingTabs[0];
+/** Tabs a running scrape is driving; nothing else may navigate them. In memory
+ *  only: a scrape can't outlive the service worker that holds this. */
+const tabsInUse = new Set<number>();
 
-  if (!tab) {
-    const newTab = await browser.tabs.create({ url: startUrl, active: false });
-    if (!newTab.id) return null;
-    await waitForTabLoad(newTab.id);
-    return { tabId: newTab.id, weOpenedTab: true };
-  }
-
-  if (!tab.id) return null;
-
-  if (tab.url !== startUrl || tab.status !== "complete") {
-    await navigateTab(tab.id, startUrl); // includes the readiness handshake
-  } else {
-    // Already at the target URL and loaded — confirm the content script is live
-    // (it normally is, but a reused tab could still be mid-(re)injection).
-    await waitForContentReady(tab.id);
-  }
-
-  return { tabId: tab.id, weOpenedTab: false };
+/** Whether `url` is `startUrl` or a page below it. Compares paths, so
+ *  `/orders-help`, or a login page with `/orders` in its query, doesn't count. */
+function isAtOrBelow(url: string, startUrl: string): boolean {
+  const { pathname } = new URL(url);
+  const startPath = new URL(startUrl).pathname;
+  return pathname === startPath || pathname.startsWith(`${startPath}/`);
 }
 
 /**
- * Close a tab we opened for a scrape — unless it's the last one in its window.
- * The user may have closed the others mid-scrape, and removing the last tab
- * closes the whole window (side panel included), which looks like a crash. A
- * tab left behind is reused by the next scrape.
+ * Get a tab for a scrape, loaded at `startUrl`, and mark it in use until
+ * `closeRetailerTab`. Reuses an open tab only if it's already on the retailer's
+ * order pages and no other scrape is using it. Any other tab is the user's (a
+ * cart, a checkout) and is left alone: the scrape opens its own in the background.
+ *
+ * `isOrderPage` says which pages on `startUrl`'s site are order pages. Every page
+ * the walk ends on should count, or the tab can't be reused by the next scrape.
  */
-export async function closeRetailerTab(tabId: number): Promise<void> {
+export async function openRetailerTab(
+  startUrl: string,
+  isOrderPage = (url: string) => isAtOrBelow(url, startUrl),
+): Promise<{ tabId: number; weOpenedTab: boolean } | null> {
+  const { hostname: domain, origin } = new URL(startUrl);
+  const existingTabs = await browser.tabs.query({ url: `*://*.${domain}/*` });
+  dlog("tabs", `${existingTabs.length} candidate tab(s) for ${domain}`,
+    existingTabs.map((t) => ({ id: t.id, url: t.url })));
+  // `url` is the last page that committed; `pendingUrl` (Chrome only) is where a
+  // tab still loading is headed.
+  const reusableAt = (url?: string) => !!url && new URL(url).origin === origin && isOrderPage(url);
+  const idle = existingTabs.filter((t) =>
+    t.id !== undefined && !tabsInUse.has(t.id) && reusableAt(t.url) && reusableAt(t.pendingUrl ?? t.url));
+  // Prefer one in front: Target's in-store list never loads in a hidden tab.
+  const reused = idle.find((t) => t.active) ?? idle[0];
+
+  // Reusing a tab must not await between the query above and the claim below, or
+  // two scrapes starting together could both pick it.
+  const tabId = reused ? reused.id : (await browser.tabs.create({ url: startUrl, active: false })).id;
+  if (!tabId) return null;
+  tabsInUse.add(tabId);
+
   try {
-    const { windowId } = await browser.tabs.get(tabId);
-    const tabsInWindow = await browser.tabs.query({ windowId });
-    if (tabsInWindow.length > 1) await browser.tabs.remove(tabId);
-  } catch {
-    // Already closed — nothing to clean up.
+    // A reused tab loads `startUrl` even if it's already there: what it shows may
+    // be out of date, or Target's in-store list, which isn't in the URL.
+    await (reused ? navigateTab(tabId, startUrl) : waitForTabLoad(tabId));
+  } catch (err) {
+    await closeRetailerTab(tabId, !reused);
+    throw err;
+  }
+
+  return { tabId, weOpenedTab: !reused };
+}
+
+/**
+ * End a scrape's use of its tab, closing it if the scrape opened it — unless
+ * it's the last one in its window. The user may have closed the others
+ * mid-scrape, and removing the last tab closes the whole window (side panel
+ * included), which looks like a crash. The next scrape reuses a tab left behind,
+ * unless it ended off the order pages (at a sign-in page). That one stays, but
+ * they don't pile up: with it in the window, the next scrape's tab isn't the last
+ * and gets closed.
+ */
+export async function closeRetailerTab(tabId: number, weOpenedTab: boolean): Promise<void> {
+  if (weOpenedTab) {
+    try {
+      const { windowId } = await browser.tabs.get(tabId);
+      const tabsInWindow = await browser.tabs.query({ windowId });
+      if (tabsInWindow.length > 1) await browser.tabs.remove(tabId);
+    } catch {
+      // Already closed — nothing to clean up.
+    }
+  }
+  // Last, so another scrape can't pick up a tab that's about to close.
+  tabsInUse.delete(tabId);
+}
+
+/**
+ * Put `url` in front of the user, to sign in or clear a bot check. Shows a tab
+ * already at exactly that page as it is (a reload could take the check off
+ * screen), else opens a new one; never navigates a tab. Not a scrape, so the tab
+ * isn't marked in use and the next scrape can reuse it.
+ */
+export async function showRetailerPage(url: string): Promise<void> {
+  const existingTabs = await browser.tabs.query({ url: `*://*.${new URL(url).hostname}/*` });
+  const tab = existingTabs.find((t) =>
+    t.id !== undefined && !tabsInUse.has(t.id) && (t.pendingUrl ?? t.url) === url);
+  if (tab) {
+    await browser.tabs.update(tab.id!, { active: true });
+    await browser.windows.update(tab.windowId, { focused: true });
+  } else {
+    await browser.tabs.create({ url, active: true });
   }
 }
 
@@ -241,7 +291,8 @@ export async function closeRetailerTab(tabId: number): Promise<void> {
  * `tabs.update` a tab can still report the previous page's `status: "complete"`
  * (consistently on Firefox), which would otherwise resolve immediately and let
  * us scrape the old page. We only resolve on a `complete` event that arrives
- * after we start navigating.
+ * after we start navigating. Navigating to the URL the tab is already at loads
+ * the page again in both browsers, as long as `url` has no `#` fragment.
  */
 export function navigateTab(tabId: number, url: string): Promise<void> {
   return new Promise((resolve, reject) => {

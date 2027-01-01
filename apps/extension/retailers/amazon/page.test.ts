@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   detectAmazonPageKind,
+  isAmazonOrderPage,
   transactionsFingerprint,
   orderIdFromUrl,
 } from "./page";
@@ -52,6 +53,36 @@ describe("detectAmazonPageKind", () => {
   it("falls back to other for unrelated pages and unparseable input", () => {
     expect(detectAmazonPageKind("https://www.amazon.com/dp/B0XXXX")).toBe("other");
     expect(detectAmazonPageKind("not a url")).toBe("other");
+  });
+});
+
+describe("isAmazonOrderPage", () => {
+  it.each([
+    "https://www.amazon.com/cpe/yourpayments/transactions",
+    "https://www.amazon.com/gp/css/summary/edit.html?orderID=111-222",
+    "https://www.amazon.com/uff/your-account/order-details/ref=ppx?orderID=111-222",
+  ])("accepts a page the walk opens: %s", (url) => {
+    expect(isAmazonOrderPage(url)).toBe(true);
+  });
+
+  it.each([
+    "https://www.amazon.com/gp/cart/view.html",
+    "https://www.amazon.com/gp/buy/spc/handlers/display.html",
+    "https://www.amazon.com/checkout/p/p-111-222/spc",
+    "https://www.amazon.com/Some-Widget/dp/B0XXXX",
+    "https://www.amazon.com/s?k=widget",
+    "https://www.amazon.com/ap/signin",
+  ])("rejects %s, even with an order page's address in its query or hash", (url) => {
+    const join = url.includes("?") ? "&" : "?";
+    for (const orderPath of [
+      "/cpe/yourpayments/transactions",
+      "/gp/css/summary/edit.html",
+      "/uff/your-account/order-details",
+    ]) {
+      expect(isAmazonOrderPage(url)).toBe(false);
+      expect(isAmazonOrderPage(`${url}${join}next=https://www.amazon.com${orderPath}`)).toBe(false);
+      expect(isAmazonOrderPage(`${url}#${orderPath}`)).toBe(false);
+    }
   });
 });
 

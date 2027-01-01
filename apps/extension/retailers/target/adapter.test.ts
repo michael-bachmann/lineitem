@@ -25,6 +25,7 @@ import type { RawTargetOrder, RawTargetInvoice, RawTargetStoreOrder } from "./sc
 import type { TargetPageResult } from "./page";
 import type { YnabCharge } from "@/lib/types";
 import { NO_MATCH_REASON } from "@/lib/matcher";
+import { clearBufferedPageResult } from "@/background/tabs";
 
 const charge = (over: Partial<YnabCharge>): YnabCharge => ({
   ynabTransactionId: "tx", date: "2025-07-03", amountCents: 1000,
@@ -167,7 +168,14 @@ describe("targetAdapter.scrapeMatchedOrders (coordinator)", () => {
     const res = await targetAdapter.scrapeMatchedOrders([c]);
     expect(res.matched).toEqual([]);
     expect(res.blocked).toEqual({ reason: "signed_out", charges: [c] });
-    expect(closeRetailerTab).toHaveBeenCalledWith(1); // finally-block cleanup ran
+    expect(closeRetailerTab).toHaveBeenCalledWith(1, true); // finally-block cleanup ran
+  });
+
+  it("releases a reused tab when the scrape ends, so a later one can use it", async () => {
+    openRetailerTab.mockResolvedValue({ tabId: 1, weOpenedTab: false });
+    awaitPageResult.mockRejectedValue(new Error("Tab 1 was closed"));
+    await targetAdapter.scrapeMatchedOrders([charge({})]);
+    expect(closeRetailerTab).toHaveBeenCalledWith(1, false);
   });
 
   it("surfaces a step_up block with the gated URL and keeps partial results when a gated page hits login", async () => {
@@ -228,6 +236,39 @@ describe("targetAdapter.scrapeMatchedOrders (coordinator)", () => {
       expect(pauses[i]).toBeLessThan(load.at);
       if (i > 0) expect(pauses[i]).toBeGreaterThan(loads[i - 1]!.at);
     });
+  });
+
+  it("waits for /orders to load again before asking for the in-store list", async () => {
+    // The real coordinator, buffer included: a fresh page reports itself AND
+    // answers DESCRIBE, so the walk's first list arrives twice.
+    const real = await vi.importActual<typeof import("@/background/tabs")>("@/background/tabs");
+    awaitPageResult.mockImplementation(real.awaitPageResult);
+    vi.mocked(clearBufferedPageResult).mockImplementation(real.clearBufferedPageResult);
+    const list: TargetPageResult = { pageKind: "orders", hasMore: false, fingerprint: "f", orders: [] };
+
+    let loaded = true;
+    const inStoreAskedWhileLoaded: boolean[] = [];
+    vi.mocked(browser.tabs.update).mockImplementation((async () => {
+      loaded = false;
+      setTimeout(() => {
+        loaded = true;
+        real.deliverPageResult(1, list);
+      }, 20);
+    }) as never);
+    vi.mocked(browser.tabs.sendMessage).mockImplementation((async (_id: number, { type }: { type: string }) => {
+      if (type === "DESCRIBE") {
+        setTimeout(() => real.deliverPageResult(1, list), 0);
+        setTimeout(() => real.deliverPageResult(1, list), 1);
+      } else if (type === "DESCRIBE_STORE_ORDERS") {
+        inStoreAskedWhileLoaded.push(loaded);
+        real.deliverPageResult(1, { pageKind: "store-orders", hasMore: false, fingerprint: "s", orders: [] });
+      }
+    }) as never);
+    const pause = () => new Promise<void>((r) => setTimeout(r, 5));
+    jitteredDelay.mockImplementationOnce(pause).mockImplementationOnce(pause);
+
+    await targetAdapter.scrapeMatchedOrders([charge({})]);
+    expect(inStoreAskedWhileLoaded).toEqual([true]);
   });
 
   describe("Target's 'Press & hold' bot check", () => {

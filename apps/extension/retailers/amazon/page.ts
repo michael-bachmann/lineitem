@@ -71,6 +71,12 @@ export function detectAmazonPageKind(url: string): AmazonPageKind {
   return "other";
 }
 
+/** Whether `url` is a page the walk opens — what makes a tab reusable for a scrape. */
+export function isAmazonOrderPage(url: string): boolean {
+  const kind = detectAmazonPageKind(url);
+  return kind === "transactions" || kind === "order-summary";
+}
+
 /** A stable-ish signature of a transactions result's rows, used to detect that a
  *  scroll actually advanced (vs re-reported the same rows). Order-linked rows
  *  carry an orderId; fall back to date+amount for the rest. */

@@ -10,7 +10,7 @@ import { assignByAmountAndDate, cutoffDateFor, NO_MATCH_REASON, READ_FAILED_REAS
 import { dlog, isDebugEnabled } from "@/lib/debug";
 import { openRetailerTab, closeRetailerTab, awaitPageResult, clearBufferedPageResult } from "@/background/tabs";
 import { orderDetailUrl, TRANSACTIONS_URL } from "@/retailers/amazon/selectors";
-import type { AmazonPageResult } from "@/retailers/amazon/page";
+import { isAmazonOrderPage, type AmazonPageResult } from "@/retailers/amazon/page";
 import type { RawTransaction, RawItem } from "@/retailers/amazon/scraper";
 import { groupBy } from "remeda";
 
@@ -30,7 +30,7 @@ export const amazonAdapter: RetailerAdapter = {
     const onScrapeProgress = options?.onScrapeProgress;
     const signal = options?.signal;
 
-    const tabResult = await openRetailerTab(TRANSACTIONS_URL);
+    const tabResult = await openRetailerTab(TRANSACTIONS_URL, isAmazonOrderPage);
     if (!tabResult) {
       return {
         matched: [],
@@ -111,9 +111,7 @@ export const amazonAdapter: RetailerAdapter = {
       console.info(`[amazon] detail scrape: ${matchedOrders.length} of ${totalOrders} orders OK, ${detailFailures.length} failed`);
       return { matched: matchedOrders, unmatched: allUnmatched };
     } finally {
-      if (weOpenedTab) {
-        void closeRetailerTab(tabId);
-      }
+      void closeRetailerTab(tabId, weOpenedTab);
     }
   },
 };
