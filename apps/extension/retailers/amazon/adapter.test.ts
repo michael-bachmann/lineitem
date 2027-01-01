@@ -184,6 +184,39 @@ describe("amazonAdapter.scrapeMatchedOrders", () => {
     expect(res.blocked).toBeUndefined();
   });
 
+  it("hands each order over as it is read, and waits for that before loading the next", async () => {
+    const a = charge({ ynabTransactionId: "tx-a", amountCents: 1000 });
+    const b = charge({ ynabTransactionId: "tx-b", amountCents: 2000 });
+    const summary = (orderId: string): AmazonPageResult => ({
+      pageKind: "order-summary", orderId, subtotalCents: 1000, items: [item()], refund: null,
+    });
+    queueResults(
+      {
+        pageKind: "transactions",
+        fingerprint: "p1",
+        hasNext: false,
+        transactions: [txRow("111-A"), txRow("111-B", { amountCents: 2000 })],
+      },
+      summary("111-A"),
+      summary("111-B"),
+    );
+    const steps: string[] = [];
+    vi.mocked(browser.tabs.update).mockImplementation((async (_tabId: number, props: { url: string }) => {
+      steps.push(`load ${props.url.slice(-5)}`);
+    }) as never);
+
+    const res = await amazonAdapter.scrapeMatchedOrders([a, b], {
+      onOrder: async (m) => {
+        await new Promise((resolve) => setTimeout(resolve));
+        steps.push(`saved ${m.order.orderId}`);
+        expect(m.charges).toHaveLength(1);
+      },
+    });
+
+    expect(steps).toEqual(["load 111-A", "saved 111-A", "load 111-B", "saved 111-B"]);
+    expect(res.matched).toHaveLength(2);
+  });
+
   it("aborts mid-walk on an aborted signal and still cleans up the tab", async () => {
     const c = charge();
     queueResults({

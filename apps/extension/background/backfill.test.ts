@@ -46,10 +46,13 @@ vi.mock("@/lib/distribution", () => ({ distributeOrder: distributeOrderMock }));
 import { runBackfill } from "./backfill";
 import { READ_FAILED_REASON } from "@/lib/matcher";
 import type {
+  RetailerAdapter,
   ScrapedOrder,
   YnabCharge,
   YnabTransaction,
 } from "@/lib/types";
+
+type ScrapeOptions = NonNullable<Parameters<RetailerAdapter["scrapeMatchedOrders"]>[1]>;
 
 function tx(overrides: Partial<YnabTransaction> = {}): YnabTransaction {
   return {
@@ -94,6 +97,10 @@ function allocatedTx(
   };
 }
 
+/** Ids of every transaction saved so far, in the order they were saved. */
+const savedIds = () =>
+  putAllocatedTransactionsMock.mock.calls.flatMap(([rows]) => rows.map((r) => r.ynabTransactionId));
+
 beforeEach(() => {
   getSettingsMock.mockResolvedValue({ accessToken: "tok", planId: "plan" });
   getAllocatedTransactionMock.mockResolvedValue(undefined);
@@ -123,11 +130,16 @@ beforeEach(() => {
   getRetailerForPayeeMock.mockImplementation((payee: string) =>
     /amazon/i.test(payee) ? { retailer: "amazon", strategy: "scrape" } : null,
   );
-  // Default adapter resolves matches 1:1 against the charges it received.
+  // Like the real adapters, hand over each matched order through `onOrder`. A
+  // test that needs to stop partway calls it itself and never returns.
   getAdapterMock.mockReturnValue({
     id: "amazon",
     payees: [],
-    scrapeMatchedOrders: scrapeMatchedOrdersMock,
+    scrapeMatchedOrders: async (charges: YnabCharge[], opts?: ScrapeOptions) => {
+      const scraped = await scrapeMatchedOrdersMock(charges, opts);
+      for (const m of scraped.matched) await opts?.onOrder?.(m);
+      return scraped;
+    },
   });
 });
 
@@ -228,14 +240,16 @@ describe("runBackfill — idempotency via AllocatedTransaction", () => {
       matched: charges.map((c) => ({ order: order(), charges: [c] })),
       unmatched: [],
     }));
+    // Each order is learned, then marked processed, before the next one.
+    const savedWhenLearning: number[] = [];
+    learnFromApprovalMock.mockImplementation(async () => {
+      savedWhenLearning.push(savedIds().length);
+    });
 
     await runBackfill({ fromDate: "2025-01-01" });
 
-    expect(putAllocatedTransactionsMock).toHaveBeenCalledTimes(1);
-    const [rows] = putAllocatedTransactionsMock.mock.calls[0]!;
-    expect(rows.map((r) => r.ynabTransactionId).sort()).toEqual(["tx-1", "tx-2"]);
-    // Learn happens before persist — items committed even if persist fails.
-    expect(learnFromApprovalMock).toHaveBeenCalledTimes(1);
+    expect(savedIds()).toEqual(["tx-1", "tx-2"]);
+    expect(savedWhenLearning).toEqual([0, 1]);
   });
 
   it("does NOT persist for adapter-unmatched charges (so they retry next run)", async () => {
@@ -247,8 +261,7 @@ describe("runBackfill — idempotency via AllocatedTransaction", () => {
 
     await runBackfill({ fromDate: "2025-01-01" });
 
-    const [rows] = putAllocatedTransactionsMock.mock.calls[0]!;
-    expect(rows.map((r) => r.ynabTransactionId)).toEqual(["tx-1"]);
+    expect(savedIds()).toEqual(["tx-1"]);
   });
 
   it("does NOT persist ambiguous (multi-charge) orders — accepts the cheap retry", async () => {
@@ -303,12 +316,13 @@ describe("runBackfill — happy path", () => {
     expect(result.itemsLearned).toBe(4);
     expect(result.hasUnbackfilled).toBe(false);
     expect(result.failed).toBe(0);
-    expect(learnFromApprovalMock).toHaveBeenCalledTimes(1);
-    const [planIdArg, retailerArg, entriesArg] = learnFromApprovalMock.mock.calls[0]!;
-    expect(planIdArg).toBe("plan");
-    expect(retailerArg).toBe("amazon");
-    expect(entriesArg).toHaveLength(4);
-    expect(entriesArg.every((e: { categoryId: string }) => e.categoryId === "cat-groceries")).toBe(true);
+    expect(learnFromApprovalMock).toHaveBeenCalledTimes(2); // once per order
+    for (const [planIdArg, retailerArg, entriesArg] of learnFromApprovalMock.mock.calls) {
+      expect(planIdArg).toBe("plan");
+      expect(retailerArg).toBe("amazon");
+      expect(entriesArg).toHaveLength(2);
+      expect(entriesArg.every((e: { categoryId: string }) => e.categoryId === "cat-groceries")).toBe(true);
+    }
   });
 
   it("flags hasUnbackfilled when the adapter couldn't match every charge", async () => {
@@ -520,10 +534,9 @@ describe("runBackfill — abort", () => {
     expect(scrapeMatchedOrdersMock).not.toHaveBeenCalled();
   });
 
-  it("aborts after the adapter returns if cancel landed during the final scrape", async () => {
-    // Adapter doesn't see the abort (cancel came in after its last signal
-    // check, mid-final-scrape). It returns normally with matched results.
-    // Backfill must catch the late abort before committing.
+  it("still saves the final order when cancel landed while it was being read", async () => {
+    // The adapter doesn't see the abort (cancel came in after its last signal
+    // check, mid-final-scrape), so it hands the order over and returns normally.
     getTransactionsSinceMock.mockResolvedValue([tx({ id: "tx-1" })]);
     const ctrl = new AbortController();
     scrapeMatchedOrdersMock.mockImplementation(async (charges: YnabCharge[]) => {
@@ -531,9 +544,8 @@ describe("runBackfill — abort", () => {
       return { matched: [{ order: order(), charges: [charges[0]] }], unmatched: [] };
     });
 
-    await expect(runBackfill({ fromDate: "2025-01-01", signal: ctrl.signal })).rejects.toThrow();
-    expect(learnFromApprovalMock).not.toHaveBeenCalled();
-    expect(putAllocatedTransactionsMock).not.toHaveBeenCalled();
+    await expect(runBackfill({ fromDate: "2025-01-01", signal: ctrl.signal })).rejects.toThrow("aborted");
+    expect(savedIds()).toEqual(["tx-1"]);
   });
 
   it("passes signal to the adapter and propagates a mid-scrape abort", async () => {
@@ -643,31 +655,114 @@ describe("runBackfill — progress events", () => {
 
     expect(events).toContainEqual({ status: "matching", retailer: "target", count: 1 });
   });
+});
 
-  it("forwards learnFromApproval's progress as 'learning' events", async () => {
-    getTransactionsSinceMock.mockResolvedValue([tx({ id: "tx-1" })]);
-    scrapeMatchedOrdersMock.mockImplementation(async (charges: YnabCharge[]) => ({
-      matched: charges.map((c) => ({ order: order(), charges: [c] })),
-      unmatched: [],
-    }));
-    // Simulate the chunked progress callback that real learnFromApproval emits.
-    learnFromApprovalMock.mockImplementationOnce(
-      async (
-        _planId: string,
-        _retailer: string,
-        entries: readonly { productId: string; title: string; categoryId: string }[],
-        onProgress?: (p: { index: number; total: number }) => void,
-      ) => {
-        onProgress?.({ index: entries.length, total: entries.length });
-      },
-    );
+describe("runBackfill — saves each order as it is read", () => {
+  /** An adapter that reads its charges one order each, then does `after(n)`
+   *  once `n` have been handed over. */
+  function readOneByOne(after: (read: number, opts: ScrapeOptions) => void) {
+    scrapeMatchedOrdersMock.mockImplementation(async (charges: YnabCharge[], opts: ScrapeOptions) => {
+      for (const [i, c] of charges.entries()) {
+        await opts.onOrder?.({ order: order({ orderId: `o-${c.ynabTransactionId}` }), charges: [c] });
+        after(i + 1, opts);
+      }
+      return { matched: [], unmatched: [] };
+    });
+  }
 
-    const events: import("@/lib/types").BackfillProgress[] = [];
-    await runBackfill({
-      fromDate: "2025-01-01",
-      onProgress: (e) => events.push(e),
+  beforeEach(() => {
+    getTransactionsSinceMock.mockResolvedValue(["tx-1", "tx-2", "tx-3", "tx-4"].map((id) => tx({ id })));
+  });
+
+  it("keeps the orders read before a cancel, and the next run skips them", async () => {
+    const ctrl = new AbortController();
+    readOneByOne((read, opts) => {
+      if (read === 3) ctrl.abort();
+      opts.signal?.throwIfAborted();
     });
 
-    expect(events).toContainEqual({ status: "learning", retailer: "amazon", index: 2, total: 2 });
+    await expect(runBackfill({ fromDate: "2025-01-01", signal: ctrl.signal })).rejects.toThrow("aborted");
+    expect(savedIds()).toEqual(["tx-1", "tx-2", "tx-3"]);
+    expect(learnFromApprovalMock).toHaveBeenCalledTimes(3);
+
+    // Rerun against what the first run stored.
+    const stored = new Map(
+      putAllocatedTransactionsMock.mock.calls.flatMap(([rows]) => rows.map((r) => [r.ynabTransactionId, r])),
+    );
+    getAllocatedTransactionMock.mockImplementation(async (id: string) => stored.get(id));
+    readOneByOne(() => {});
+    const result = await runBackfill({ fromDate: "2025-01-01" });
+
+    const [rerunCharges] = scrapeMatchedOrdersMock.mock.calls[1]!;
+    expect(rerunCharges.map((c: YnabCharge) => c.ynabTransactionId)).toEqual(["tx-4"]);
+    expect(result).toMatchObject({ transactionsBackfilled: 4, itemsLearned: 8, hasUnbackfilled: false });
+  });
+
+  it("counts the saved orders, and fails only the rest, when the walk throws partway", async () => {
+    readOneByOne((read) => {
+      if (read === 3) throw new Error("tab closed");
+    });
+
+    const result = await runBackfill({ fromDate: "2025-01-01" });
+
+    expect(savedIds()).toEqual(["tx-1", "tx-2", "tx-3"]);
+    expect(result).toMatchObject({
+      transactionsBackfilled: 3,
+      itemsLearned: 6,
+      failed: 1,
+      hasUnbackfilled: true,
+      byRetailer: [{ retailer: "amazon", matched: 3, failed: 1 }],
+    });
+  });
+
+  it("doesn't count an order that was read but skipped as failed when the walk throws later", async () => {
+    scrapeMatchedOrdersMock.mockImplementation(async (charges: YnabCharge[], opts: ScrapeOptions) => {
+      await opts.onOrder?.({ order: order(), charges: charges.slice(0, 2) }); // ambiguous
+      await opts.onOrder?.({ order: order(), charges: [charges[2]!] });
+      throw new Error("tab closed");
+    });
+
+    const result = await runBackfill({ fromDate: "2025-01-01" });
+
+    expect(result).toMatchObject({ transactionsBackfilled: 1, failed: 1 });
+  });
+
+  it("counts an order as failed, not saved, when saving it throws", async () => {
+    readOneByOne(() => {});
+    putAllocatedTransactionsMock.mockImplementationOnce(async () => {});
+    putAllocatedTransactionsMock.mockImplementationOnce(async () => {
+      throw new Error("quota exceeded");
+    });
+
+    const result = await runBackfill({ fromDate: "2025-01-01" });
+
+    expect(result).toMatchObject({ transactionsBackfilled: 1, itemsLearned: 2, failed: 3 });
+  });
+
+  it("keeps the orders read before a sign-in wall", async () => {
+    scrapeMatchedOrdersMock.mockImplementation(async (charges: YnabCharge[]) => ({
+      matched: [{ order: order(), charges: [charges[0]] }],
+      unmatched: [],
+      blocked: { reason: "signed_out", charges: charges.slice(1) },
+    }));
+
+    const result = await runBackfill({ fromDate: "2025-01-01" });
+
+    expect(savedIds()).toEqual(["tx-1"]);
+    expect(result).toMatchObject({
+      transactionsBackfilled: 1,
+      failed: 0,
+      byRetailer: [{ retailer: "amazon", matched: 1, blocked: "signed_out" }],
+    });
+  });
+
+  it("learns against the plan the run started on, even if the plan changes mid-run", async () => {
+    readOneByOne((read) => {
+      if (read === 1) getSettingsMock.mockResolvedValue({ accessToken: "tok", planId: "other-plan" });
+    });
+
+    await runBackfill({ fromDate: "2025-01-01" });
+
+    expect(learnFromApprovalMock.mock.calls.map(([planId]) => planId)).toEqual(["plan", "plan", "plan", "plan"]);
   });
 });

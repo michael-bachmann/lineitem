@@ -172,17 +172,15 @@ export type ScrapeProgress =
  *  one retailer's "Learning N of N" while the next retailer silently scraped).
  *  "preparing" covers fetching YNAB transactions (no retailer yet). Then, per
  *  retailer in sequence: "listing" (walking the orders list), "matching"
- *  (Target only — reading invoices to match charges), "scraping" (per-order
- *  detail reads, index of total), then "learning" — embeddings run on CPU and
- *  can take minutes for large batches, so the UI surfaces item-level progress
- *  through that phase. "listing"/"matching" carry a `count` for liveness only;
- *  there's no denominator yet. */
+ *  (Target only — reading invoices to match charges), then "scraping" (per-order
+ *  detail reads, index of total; each order is learned as it's read).
+ *  "listing"/"matching" carry a `count` for liveness only; there's no
+ *  denominator yet. */
 export type BackfillProgress =
   | { status: "preparing" }
   | { status: "listing"; retailer: string; count: number }
   | { status: "matching"; retailer: string; count: number }
-  | { status: "scraping"; retailer: string; index: number; total: number }
-  | { status: "learning"; retailer: string; index: number; total: number };
+  | { status: "scraping"; retailer: string; index: number; total: number };
 
 export interface BackfillResult {
   /** Cumulative count of eligible transactions in the window that now have
@@ -381,6 +379,11 @@ export interface RetailerAdapter {
    * detail-page scrape ("scraping"), emitted just before each one runs. The
    * early phases have no `total` yet, so their `count` is for liveness only.
    *
+   * `options.onOrder` receives each matched order as soon as it's assembled —
+   * the same entries `matched` returns at the end — so a caller can save work
+   * as the walk goes. Adapters await it before loading the next page, and a
+   * throw from it ends the scrape.
+   *
    * `options.signal` lets the caller cancel mid-batch. Adapters must check
    * it at natural pause points (between detail-page scrapes, between list-
    * page paginations) and throw the standard DOMException AbortError when
@@ -392,6 +395,7 @@ export interface RetailerAdapter {
       maxPages?: number;
       signal?: AbortSignal;
       onScrapeProgress?: (event: ScrapeProgress) => void;
+      onOrder?: (matched: { order: ScrapedOrder; charges: YnabCharge[] }) => Promise<void>;
     },
   ): Promise<{
     matched: { order: ScrapedOrder; charges: YnabCharge[] }[];

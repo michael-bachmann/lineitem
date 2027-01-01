@@ -92,7 +92,7 @@ export const amazonAdapter: RetailerAdapter = {
           continue;
         }
 
-        matchedOrders.push({
+        const matchedOrder = {
           order: {
             retailer: "amazon",
             orderId,
@@ -101,7 +101,9 @@ export const amazonAdapter: RetailerAdapter = {
             refund: result.refund,
           },
           charges: pairs.map(([charge]) => charge),
-        });
+        };
+        matchedOrders.push(matchedOrder);
+        await options?.onOrder?.(matchedOrder);
       }
 
       const allUnmatched = [
