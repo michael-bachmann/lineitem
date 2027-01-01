@@ -1,4 +1,4 @@
-import { groupBy } from "remeda";
+import { groupBy, unique } from "remeda";
 
 export const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
 
@@ -35,9 +35,11 @@ export function matchByAmountAndDate<T extends { date: string; amountCents: numb
  * unmatched: when N charges of the same amount line up with exactly N
  * candidates of that amount, they're paired in date order — the pairing is
  * arbitrary among equal-amount siblings, but the set is exhausted so the
- * allocations are exhaustive and correct. A group is left entirely unmatched
- * when the counts differ (a genuine guess) or any date-ordered pair falls
- * outside the ±3-day window (not a clean 1:1 set).
+ * allocations are exhaustive and correct. Only charges and candidates linked by
+ * the ±3-day window are counted together (see `windowClusters`), so last
+ * month's charge of a recurring amount doesn't block this month's. A cluster is
+ * left entirely unmatched when the counts differ (a genuine guess) or any
+ * date-ordered pair falls outside the window (not a clean 1:1 set).
  *
  * Purchases and refunds are grouped apart (`isRefund`, absent = purchase): a
  * purchase later refunded in full lists two rows of the same amount under one
@@ -49,14 +51,16 @@ export function assignByAmountAndDate(
   candidates: Assignable[],
 ): (number | null)[] {
   // Group charge and candidate indices by exact amount and refund sign (same key
-  // on both sides), pair each group 1:1, then scatter the accepted pairs back
-  // onto a charge-aligned result. Group iteration order doesn't matter — every
-  // charge belongs to exactly one group, so the pairs are disjoint.
+  // on both sides), pair each group's clusters 1:1, then scatter the accepted
+  // pairs back onto a charge-aligned result. Group iteration order doesn't matter
+  // — every charge belongs to exactly one group, so the pairs are disjoint.
   const candIdxByKey = groupBy(indicesOf(candidates), (j) => groupKey(candidates[j]!));
   const chargeIdxByKey = groupBy(indicesOf(charges), (i) => groupKey(charges[i]!));
 
   const pairs = Object.entries(chargeIdxByKey).flatMap(([key, chargeIdxs]) =>
-    cleanPairs(chargeIdxs, candIdxByKey[key] ?? [], charges, candidates),
+    windowClusters(chargeIdxs, candIdxByKey[key] ?? [], charges, candidates).flatMap((cluster) =>
+      cleanPairs(cluster.chargeIdxs, cluster.candIdxs, charges, candidates),
+    ),
   );
 
   const candByCharge = new Map(pairs);
@@ -74,11 +78,38 @@ interface Assignable {
 const groupKey = (x: Assignable): string => `${x.amountCents}:${x.isRefund ?? false}`;
 
 /**
- * Pair an amount group's charge indices to its candidate indices 1:1 in date
- * order, returning the `[chargeIdx, candIdx]` pairs only when the group is clean
- * — equal counts and every date-ordered pair within the window. An unequal count
+ * Split an amount group into clusters that can be paired independently: charges
+ * share a cluster when they have an in-window candidate in common, directly or
+ * through a chain of other charges. Candidates no charge can reach are dropped.
+ * Going in date order, a charge can only join the latest cluster — a candidate
+ * shared with an earlier charge is also in the window of every charge between.
+ */
+function windowClusters(
+  chargeIdxs: number[],
+  candIdxs: number[],
+  charges: { date: string }[],
+  candidates: { date: string }[],
+): { chargeIdxs: number[]; candIdxs: number[] }[] {
+  const clusters: { chargeIdxs: number[]; candIdxs: number[] }[] = [];
+  for (const ci of sortByDate(chargeIdxs, charges)) {
+    const inWindow = candIdxs.filter((j) => withinWindow(charges[ci]!.date, candidates[j]!.date));
+    const last = clusters.at(-1);
+    if (last && inWindow.some((j) => last.candIdxs.includes(j))) {
+      last.chargeIdxs.push(ci);
+      last.candIdxs = unique([...last.candIdxs, ...inWindow]);
+    } else {
+      clusters.push({ chargeIdxs: [ci], candIdxs: inWindow });
+    }
+  }
+  return clusters;
+}
+
+/**
+ * Pair a cluster's charge indices to its candidate indices 1:1 in date order,
+ * returning the `[chargeIdx, candIdx]` pairs only when the cluster is clean —
+ * equal counts and every date-ordered pair within the window. An unequal count
  * is a genuine guess, and a single out-of-window pair means it isn't a clean 1:1
- * set; either way the whole group is left unmatched (no pairs).
+ * set; either way the whole cluster is left unmatched (no pairs).
  */
 function cleanPairs(
   chargeIdxs: number[],

@@ -117,4 +117,58 @@ describe("assignByAmountAndDate", () => {
   it("matches a negative (refund) amount", () => {
     expect(assignByAmountAndDate([c("2026-06-08", -500)], [c("2026-06-07", -500)])).toEqual([0]);
   });
+
+  // Recurring same-amount charges (e.g. Subscribe & Save): only rows and charges
+  // that could pair within the window count against each other.
+  it("ignores a same-amount row from a month earlier", () => {
+    const charges = [c("2026-12-20", 2499)];
+    const cands = [c("2026-12-20", 2499), c("2026-11-20", 2499)];
+    expect(assignByAmountAndDate(charges, cands)).toEqual([0]);
+  });
+
+  it("matches two same-amount charges a month apart, each to its own row", () => {
+    const charges = [c("2026-12-20", 2499), c("2026-11-20", 2499)];
+    const cands = [c("2026-11-19", 2499), c("2026-12-19", 2499)];
+    expect(assignByAmountAndDate(charges, cands)).toEqual([1, 0]);
+  });
+
+  it("matches the one charge with a row in its window and leaves the other null", () => {
+    const charges = [c("2026-12-20", 2499), c("2026-11-20", 2499)];
+    const cands = [c("2026-12-19", 2499)];
+    expect(assignByAmountAndDate(charges, cands)).toEqual([0, null]);
+  });
+
+  it("stays unmatched with two rows in the window, whatever lies outside it", () => {
+    // The second charge has no row of its own; equal totals must not hide that
+    // the first charge has two.
+    const charges = [c("2026-12-20", 2499), c("2026-11-20", 2499)];
+    const cands = [c("2026-12-20", 2499), c("2026-12-18", 2499)];
+    expect(assignByAmountAndDate(charges, cands)).toEqual([null, null]);
+  });
+
+  it("ignores an out-of-window row even when it sits close to the in-window row", () => {
+    // Rows at day 3 and day 0, charge at day 6: the rows are near each other, but
+    // only the day-3 row can pair with the charge.
+    const charges = [c("2026-06-07", 500)];
+    const cands = [c("2026-06-04", 500), c("2026-06-01", 500)];
+    expect(assignByAmountAndDate(charges, cands)).toEqual([0]);
+  });
+
+  it("counts a chain of overlapping windows as one cluster", () => {
+    const [day0, day3, day6] = [c("2026-06-01", 500), c("2026-06-04", 500), c("2026-06-07", 500)];
+    // Balanced: paired in date order.
+    expect(assignByAmountAndDate([day0, day3, day6], [day6, day3, day0])).toEqual([2, 1, 0]);
+    // Unbalanced: the day-3 row or charge could belong to either end, so the
+    // whole chain is left alone.
+    expect(assignByAmountAndDate([day0, day6], [day3])).toEqual([null, null]);
+    expect(assignByAmountAndDate([day0, day6], [day0, day3, day6])).toEqual([null, null]);
+    expect(assignByAmountAndDate([day0, day3, day6], [day0, day6])).toEqual([null, null, null]);
+  });
+
+  it("leaves a balanced chain unmatched when its date-ordered pairs don't all fit", () => {
+    // Jun 1 and Jun 2 both fit only the Jun 4 row; Jun 6 fits all three rows.
+    const charges = [c("2026-06-01", 500), c("2026-06-02", 500), c("2026-06-06", 500)];
+    const cands = [c("2026-06-04", 500), c("2026-06-08", 500), c("2026-06-09", 500)];
+    expect(assignByAmountAndDate(charges, cands)).toEqual([null, null, null]);
+  });
 });
