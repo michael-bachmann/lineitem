@@ -35,7 +35,8 @@ const EXPIRY_BUFFER_MS = 30_000;
 let inflightRefresh: Promise<string> | null = null;
 
 /** Returns a valid access token, refreshing via the Worker if needed.
- *  Throws NeedsReauthError when refresh fails or no refresh token exists. */
+ *  Throws NeedsReauthError when the refresh token is rejected or missing, and a
+ *  plain Error asking for a retry when the refresh fails for any other reason. */
 export async function getValidAccessToken(): Promise<string> {
   const { accessToken, refreshToken, accessTokenExpiresAt } =
     await getSettings();
@@ -64,8 +65,15 @@ async function refreshAndPersist(refreshToken: string): Promise<string> {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
-  });
-  if (!r.ok) throw new NeedsReauthError();
+  }).catch(() => null);
+  if (!r?.ok) {
+    // `invalid_grant` is OAuth's code for a revoked or expired refresh token,
+    // and the Worker passes YNAB's error body through. Anything else (rate
+    // limit, outage, no network) leaves the stored token good.
+    const failure = await r?.json().catch(() => null);
+    if (failure?.error === "invalid_grant") throw new NeedsReauthError();
+    throw new Error("Couldn't refresh your YNAB connection. Try again in a few minutes.");
+  }
 
   const tokens = (await r.json()) as OAuthTokenResponse;
   await saveSettings({

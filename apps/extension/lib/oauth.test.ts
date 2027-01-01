@@ -71,7 +71,7 @@ describe("getValidAccessToken", () => {
     );
   });
 
-  it("throws NeedsReauthError when refresh returns 4xx", async () => {
+  it("throws NeedsReauthError when YNAB rejects the refresh token", async () => {
     getSettingsMock.mockResolvedValue({
       accessToken: null,
       refreshToken: "rt",
@@ -79,6 +79,38 @@ describe("getValidAccessToken", () => {
     });
     fetchSpy.mockResolvedValue(new Response('{"error":"invalid_grant"}', { status: 400 }));
     await expect(getValidAccessToken()).rejects.toBeInstanceOf(NeedsReauthError);
+  });
+
+  // Bodies as the Worker sends them: its own rate-limit text and 400s, and
+  // YNAB's status and body passed through unchanged.
+  it.each([
+    ["the Worker's rate limit", 429, "rate limit exceeded"],
+    ["a YNAB outage page", 503, "<html>Service Unavailable</html>"],
+    ["an empty gateway error", 502, ""],
+    ["a request the Worker refused", 400, '{"error":"invalid JSON body"}'],
+    ["a problem with our client credentials", 401, '{"error":"invalid_client"}'],
+  ])("asks for a retry, not a reconnect, on %s", async (_case, status, body) => {
+    getSettingsMock.mockResolvedValue({
+      accessToken: null,
+      refreshToken: "rt",
+      accessTokenExpiresAt: 0,
+    });
+    fetchSpy.mockResolvedValue(new Response(body, { status }));
+    const error = await getValidAccessToken().catch((e) => e);
+    expect(error).not.toBeInstanceOf(NeedsReauthError);
+    expect(error.message).toMatch(/try again/i);
+  });
+
+  it("asks for a retry, not a reconnect, when the network is down", async () => {
+    getSettingsMock.mockResolvedValue({
+      accessToken: null,
+      refreshToken: "rt",
+      accessTokenExpiresAt: 0,
+    });
+    fetchSpy.mockRejectedValue(new TypeError("Failed to fetch"));
+    const error = await getValidAccessToken().catch((e) => e);
+    expect(error).not.toBeInstanceOf(NeedsReauthError);
+    expect(error.message).toMatch(/try again/i);
   });
 
   it("throws NeedsReauthError when no refresh token is stored", async () => {
