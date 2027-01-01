@@ -1,10 +1,11 @@
 import { browser } from "wxt/browser";
 import type {
   ApprovalItem,
+  BackfillOutcome,
   BackfillProgress,
-  BackfillResult,
   BlockedRetailer,
   Category,
+  MessageBroadcast,
   MessageRequest,
   QueueEntry,
 } from "./types";
@@ -47,21 +48,21 @@ export async function savePlan(planId: string, planName: string): Promise<{ erro
   return (await send({ type: "SAVE_PLAN", planId, planName })) as { error?: string };
 }
 
-export type StartBackfillResponse =
-  | { ok: true; result: BackfillResult }
-  /** The run was aborted (user cancel, or a plan switch) — not a failure. */
-  | { canceled: true }
-  | { error: string };
-
 export async function startBackfill(
   fromDate: string,
   retailers?: string[],
-): Promise<StartBackfillResponse> {
-  return (await send({ type: "START_BACKFILL", fromDate, retailers })) as StartBackfillResponse;
+): Promise<BackfillOutcome> {
+  return (await send({ type: "START_BACKFILL", fromDate, retailers })) as BackfillOutcome;
 }
 
-export async function cancelBackfill(): Promise<void> {
-  await send({ type: "CANCEL_BACKFILL" });
+/** `running` is whether there was a backfill to cancel. */
+export async function cancelBackfill(): Promise<{ running: boolean }> {
+  return (await send({ type: "CANCEL_BACKFILL" })) as { running: boolean };
+}
+
+/** The running backfill's latest progress, or null when none is running. */
+export async function getBackfillStatus(): Promise<{ progress: BackfillProgress | null }> {
+  return (await send({ type: "GET_BACKFILL_STATUS" })) as { progress: BackfillProgress | null };
 }
 
 export async function refreshCategories(): Promise<{ error?: string }> {
@@ -116,16 +117,16 @@ export async function approveBatch(ynabTransactionIds: string[]): Promise<Approv
   return (await send({ type: "APPROVE_BATCH", ynabTransactionIds })) as ApproveBatchResponse;
 }
 
-/** Subscribe to backfill progress broadcasts. Returns an unsubscribe fn. */
-export function onBackfillProgress(callback: (event: BackfillProgress) => void): () => void {
+/** Subscribe to backfill broadcasts: each progress event, then how the run
+ *  ended. Returns an unsubscribe fn. */
+export function onBackfillUpdate(
+  onProgress: (event: BackfillProgress) => void,
+  onEnded: (outcome: BackfillOutcome) => void,
+): () => void {
   const listener = (msg: unknown) => {
-    if (
-      typeof msg === "object" &&
-      msg !== null &&
-      (msg as { type?: unknown }).type === "BACKFILL_PROGRESS"
-    ) {
-      callback((msg as { event: BackfillProgress }).event);
-    }
+    const message = msg as MessageBroadcast | null | undefined;
+    if (message?.type === "BACKFILL_PROGRESS") onProgress(message.event);
+    else if (message?.type === "BACKFILL_ENDED") onEnded(message.outcome);
   };
   browser.runtime.onMessage.addListener(listener);
   return () => browser.runtime.onMessage.removeListener(listener);

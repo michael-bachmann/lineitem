@@ -10,8 +10,7 @@ interface BackfillPromptProps {
 export default function BackfillPrompt({ onContinue }: BackfillPromptProps) {
   const [running, setRunning] = useState(false);
 
-  // Disable Continue while a backfill is in flight so the user can't navigate
-  // away from the only surface that shows progress.
+  // Disable Continue while a backfill is in flight so its progress stays in view.
   const handleStateChange = useCallback(
     (state: BackfillUiState) => setRunning(state.kind === "running"),
     [],

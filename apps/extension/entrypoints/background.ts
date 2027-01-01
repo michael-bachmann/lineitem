@@ -12,16 +12,24 @@ import { getAdapter } from "@/retailers/registry";
 import { openRetailerTab, initPageResultListener } from "@/background/tabs";
 import { markVersionSeen } from "@/lib/whats-new";
 import { dlog } from "@/lib/debug";
-import type { MessageBroadcast, MessageRequest } from "@/lib/types";
+import type { BackfillOutcome, BackfillProgress, MessageBroadcast, MessageRequest } from "@/lib/types";
 import { countBy } from "remeda";
 
 /** Single in-flight backfill controller. Held at module scope so a
  *  CANCEL_BACKFILL message arriving while START_BACKFILL is still pending
  *  can abort it. `backfillRun` is the run's promise — switchPlan awaits it
  *  after aborting, so the switch resolves only once old-plan work has
- *  fully stopped. */
+ *  fully stopped. `backfillProgress` is its latest progress event, so a card
+ *  that mounts mid-run can pick it up (GET_BACKFILL_STATUS). */
 let backfillController: AbortController | null = null;
 let backfillRun: Promise<unknown> | null = null;
+let backfillProgress: BackfillProgress | null = null;
+
+/** Tell every open side panel. One may not be open: sendMessage rejects with
+ *  no receiver — swallow it. */
+function broadcast(message: MessageBroadcast): void {
+  browser.runtime.sendMessage(message).catch(() => {});
+}
 
 /** Serializes the two categories-store writers (SAVE_PLAN, REFRESH_CATEGORIES).
  *  putCategories is clear-then-put, so an in-flight refresh finishing after a
@@ -87,10 +95,14 @@ export default defineBackground(() => {
 
   browser.runtime.onMessage.addListener(
     (message: MessageRequest | MessageBroadcast, _sender, sendResponse) => {
-      // Broadcasts (our own BACKFILL_PROGRESS, which fans out to every extension
+      // Broadcasts (our own BACKFILL_* ones, which fan out to every extension
       // page including this one) and content-script PAGE_RESULT pushes (handled
       // by initPageResultListener) don't expect a response.
-      if (message.type === "BACKFILL_PROGRESS" || message.type === "PAGE_RESULT") return false;
+      if (
+        message.type === "BACKFILL_PROGRESS" ||
+        message.type === "BACKFILL_ENDED" ||
+        message.type === "PAGE_RESULT"
+      ) return false;
       handleMessage(message).then(sendResponse);
       // Return true to keep the message channel open for the async response
       return true;
@@ -208,6 +220,8 @@ async function handleMessage(message: MessageRequest): Promise<unknown> {
       if (backfillController) return { error: "Backfill already running" };
       const controller = new AbortController();
       backfillController = controller;
+      backfillProgress = { status: "preparing" };
+      let outcome: BackfillOutcome;
       try {
         // Barrier: let any in-flight plan switch commit its settings before
         // this run reads them, so a backfill can't start against the plan
@@ -222,34 +236,38 @@ async function handleMessage(message: MessageRequest): Promise<unknown> {
           retailers: message.retailers,
           signal: controller.signal,
           onProgress: (event) => {
-            const broadcast: MessageBroadcast = { type: "BACKFILL_PROGRESS", event };
-            // Side panel may be closed; sendMessage rejects with no
-            // receiver — swallow it.
-            browser.runtime.sendMessage(broadcast).catch(() => {});
+            backfillProgress = event;
+            broadcast({ type: "BACKFILL_PROGRESS", event });
           },
         });
         backfillRun = run;
-        const result = await run;
-        return { ok: true, result };
+        outcome = { ok: true, result: await run };
       } catch (e) {
         // A user cancel or a plan switch aborting the run is an expected
         // outcome, not a failure — report it so the card resets quietly
         // instead of alarming with the DOMException's raw message.
-        if (e instanceof DOMException && e.name === "AbortError") {
-          return { canceled: true };
-        }
-        const reason = e instanceof Error ? e.message : "Backfill failed";
-        return { error: reason };
-      } finally {
-        backfillController = null;
-        backfillRun = null;
+        outcome =
+          e instanceof DOMException && e.name === "AbortError"
+            ? { canceled: true }
+            : { error: e instanceof Error ? e.message : "Backfill failed" };
       }
+      backfillController = null;
+      backfillRun = null;
+      backfillProgress = null;
+      // This reply reaches only the card that started the run; the broadcast
+      // also reaches any that mounted since.
+      broadcast({ type: "BACKFILL_ENDED", outcome });
+      return outcome;
     }
 
     case "CANCEL_BACKFILL": {
+      const running = backfillController !== null;
       backfillController?.abort();
-      return { ok: true };
+      return { ok: true, running };
     }
+
+    case "GET_BACKFILL_STATUS":
+      return { progress: backfillProgress };
 
     case "OPEN_RETAILER": {
       try {

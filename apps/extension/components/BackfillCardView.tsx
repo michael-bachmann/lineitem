@@ -3,6 +3,8 @@ import { retailerLabel } from "@/lib/registry";
 import { Button, Spinner, StatusMessage, Icon } from "@lineitem/ui";
 
 export type BackfillUiState =
+  /** Just mounted — not known yet whether a backfill is running. */
+  | { kind: "checking" }
   | { kind: "idle" }
   | { kind: "running"; progress: BackfillProgress }
   | { kind: "done"; result: BackfillResult }

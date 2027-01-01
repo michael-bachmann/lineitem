@@ -144,6 +144,7 @@ export type MessageRequest =
   | { type: "CLEAR_SETTINGS" }
   | { type: "START_BACKFILL"; fromDate: string; retailers?: string[] }
   | { type: "CANCEL_BACKFILL" }
+  | { type: "GET_BACKFILL_STATUS" }
   | { type: "OPEN_RETAILER"; retailer: string; url?: string };
 
 /** Messages broadcast from the background to interested listeners (e.g. the
@@ -151,6 +152,8 @@ export type MessageRequest =
  *  from MessageRequest because no response is expected. */
 export type MessageBroadcast =
   | { type: "BACKFILL_PROGRESS"; event: BackfillProgress }
+  // Sent once per run, after its last BACKFILL_PROGRESS.
+  | { type: "BACKFILL_ENDED"; outcome: BackfillOutcome }
   // A content script describing the page it's on once ready (see awaitPageResult
   // in background/tabs). `result` is a retailer-specific payload (e.g.
   // AmazonPageResult) the adapter and its content script agree on.
@@ -181,6 +184,13 @@ export type BackfillProgress =
   | { status: "listing"; retailer: string; count: number }
   | { status: "matching"; retailer: string; count: number }
   | { status: "scraping"; retailer: string; index: number; total: number };
+
+/** How a backfill run ended. */
+export type BackfillOutcome =
+  | { ok: true; result: BackfillResult }
+  /** The run was aborted (user cancel, or a plan switch) — not a failure. */
+  | { canceled: true }
+  | { error: string };
 
 export interface BackfillResult {
   /** Cumulative count of eligible transactions in the window that now have
