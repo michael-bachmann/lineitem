@@ -118,7 +118,9 @@ async function identifyScrapeCharges(planId: string): Promise<TaggedCharge[]> {
 }
 
 /** Split tagged charges into the ones already cached — returned as ready
- *  `matched` queue entries — and the ones that still need a scrape. Sequential:
+ *  `matched` queue entries — and the ones that still need a scrape. A row cached
+ *  for a different amount or direction splits the old total, so it's read again
+ *  (the new row replaces it). Sequential:
  *  one IDB read (and, for hits, one classification) at a time. */
 async function triageCharges(
   charges: TaggedCharge[],
@@ -126,7 +128,10 @@ async function triageCharges(
 ): Promise<{ fastPath: QueueEntry[]; needsScraping: TaggedCharge[] }> {
   const triaged = await mapSeries(charges, async (entry) => {
     const cached = await getAllocatedTransaction(entry.tx.id);
-    return cached
+    const isCurrent =
+      cached?.amountCents === entry.charge.amountCents &&
+      cached.isRefund === entry.charge.isRefund;
+    return isCurrent
       ? { kind: "fast" as const, entry: await toMatchedEntry(cached, entry, planId) }
       : { kind: "scrape" as const, entry };
   });
