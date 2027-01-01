@@ -877,6 +877,10 @@ function pace(): Promise<void> {
 
 async function navigate(tabId: number, url: string): Promise<void> {
   await pace();
+  // Anything still buffered describes the page being left. The walk's first list
+  // can arrive twice (the page reports itself and answers describe()), and the
+  // spare would pass for the fresh /orders load before the in-store tab switch.
+  clearBufferedPageResult(tabId);
   browser.tabs.update(tabId, { url }).catch(() => {});
 }
 function describe(tabId: number): void {

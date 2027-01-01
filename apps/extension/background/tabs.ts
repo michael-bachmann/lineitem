@@ -232,15 +232,9 @@ export async function openRetailerTab(
   tabsInUse.add(tabId);
 
   try {
-    if (!reused) {
-      await waitForTabLoad(tabId);
-    } else if (reused.url !== startUrl || reused.status !== "complete") {
-      await navigateTab(tabId, startUrl); // includes the readiness handshake
-    } else {
-      // Already at the target URL and loaded — confirm the content script is live
-      // (it normally is, but a reused tab could still be mid-(re)injection).
-      await waitForContentReady(tabId);
-    }
+    // A reused tab loads `startUrl` even if it's already there: what it shows may
+    // be out of date, or Target's in-store list, which isn't in the URL.
+    await (reused ? navigateTab(tabId, startUrl) : waitForTabLoad(tabId));
   } catch (err) {
     await closeRetailerTab(tabId, !reused);
     throw err;
@@ -297,7 +291,8 @@ export async function showRetailerPage(url: string): Promise<void> {
  * `tabs.update` a tab can still report the previous page's `status: "complete"`
  * (consistently on Firefox), which would otherwise resolve immediately and let
  * us scrape the old page. We only resolve on a `complete` event that arrives
- * after we start navigating.
+ * after we start navigating. Navigating to the URL the tab is already at loads
+ * the page again in both browsers, as long as `url` has no `#` fragment.
  */
 export function navigateTab(tabId: number, url: string): Promise<void> {
   return new Promise((resolve, reject) => {

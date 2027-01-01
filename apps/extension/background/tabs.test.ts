@@ -226,11 +226,11 @@ describe("openRetailerTab", () => {
     ["the orders list with a query string", `${ORDERS}?lnk=acct_nav`, ORDERS],
     ["a page below the orders list", `${ORDERS}/123/invoices/456`, ORDERS],
     ["the transactions page", `${TRANSACTIONS}?ref_=abc`, TRANSACTIONS],
-  ])("reuses an idle tab on %s", async (_page, url, startUrl) => {
+  ])("reuses an idle tab on %s, loading the start page fresh", async (_page, url, startUrl) => {
     const { open, tabs } = stubBrowserTabs({ url });
     await expect(openRetailerTab(startUrl)).resolves.toEqual({ tabId: open[0]!.id, weOpenedTab: false });
     expect(tabs.create).not.toHaveBeenCalled();
-    expect(open[0]!.url).toBe(startUrl);
+    expect(tabs.update.mock.calls).toEqual([[open[0]!.id, { url: startUrl }]]);
   });
 
   it("prefers the order-page tab that's in front (a hidden one can't load the in-store list)", async () => {
@@ -316,6 +316,7 @@ describe("showRetailerPage", () => {
   it("leaves a tab alone that a scrape is using", async () => {
     const { tabs } = stubBrowserTabs({ url: ORDERS });
     await openRetailerTab(ORDERS);
+    tabs.update.mockClear();
     await showRetailerPage(ORDERS);
     expect(tabs.create).toHaveBeenCalledWith({ url: ORDERS, active: true });
     expect(tabs.update).not.toHaveBeenCalled();
