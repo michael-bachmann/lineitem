@@ -486,7 +486,9 @@ export const targetAdapter: RetailerAdapter = {
         const order = detail.isRefund
           ? buildRefundOrder(mi.orderId, detail, mi.charge, imageMap)
           : buildPurchaseOrder(mi.orderId, detail, imageMap);
-        matched.push({ order, charges: [mi.charge] });
+        const matchedOrder = { order, charges: [mi.charge] };
+        matched.push(matchedOrder);
+        await options?.onOrder?.(matchedOrder);
       }
 
       // Phase 5: a charge still unmatched may be an in-store purchase — a
@@ -567,6 +569,7 @@ export const targetAdapter: RetailerAdapter = {
             if (failure) storeDetailFailures.push(failure);
             if (matches.length > 0) {
               matched.push(...matches);
+              for (const m of matches) await options?.onOrder?.(m);
               const consumed = new Set(matches.flatMap((m) => m.charges));
               remaining = remaining.filter((c) => !consumed.has(c));
               onScrapeProgress?.({ phase: "matching", count: matched.length });

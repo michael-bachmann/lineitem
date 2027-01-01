@@ -38,9 +38,6 @@ export const RunningMatching: Story = {
 export const Running: Story = {
   args: { state: { kind: "running", progress: { status: "scraping", retailer: "amazon", index: 3, total: 50 } } },
 };
-export const RunningLearning: Story = {
-  args: { state: { kind: "running", progress: { status: "learning", retailer: "target", index: 80, total: 137 } } },
-};
 export const Done: Story = { args: { state: { kind: "done", result } } };
 export const DoneSomeFailed: Story = {
   args: { state: { kind: "done", result: { ...result, failed: 3 } } },

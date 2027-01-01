@@ -3,6 +3,8 @@ import { retailerLabel } from "@/lib/registry";
 import { Button, Spinner, StatusMessage, Icon } from "@lineitem/ui";
 
 export type BackfillUiState =
+  /** Just mounted — not known yet whether a backfill is running. */
+  | { kind: "checking" }
   | { kind: "idle" }
   | { kind: "running"; progress: BackfillProgress }
   | { kind: "done"; result: BackfillResult }
@@ -20,16 +22,15 @@ function progressLabel(p: BackfillProgress): string {
       return p.count > 0 ? `Matching ${who} invoices… (${p.count})` : `Matching ${who} invoices…`;
     case "scraping":
       return `Scraping ${who} order ${p.index} of ${p.total}…`;
-    case "learning":
-      return `Learning from ${who} item ${p.index} of ${p.total}…`;
   }
 }
 
 /**
  * Rough 0–100 fill. Each phase owns a band so the bar steps forward at every
- * phase boundary; the detail-scrape and learning phases fill within their band
- * by index/total. The list/match phases have no denominator, so they sit at
- * their band's start (the ticking count in the label carries liveness there).
+ * phase boundary; the detail-scrape phase fills its band by index/total, short
+ * of 100 because order `index` is still being read. The list/match phases have
+ * no denominator, so they sit at their band's start (the ticking count in the
+ * label carries liveness there).
  * Bands are monotonic within a retailer; the bar resets to the listing band
  * when the next retailer begins.
  */
@@ -42,9 +43,7 @@ function progressPct(p: BackfillProgress): number {
     case "matching":
       return 25;
     case "scraping":
-      return Math.round(35 + (p.total > 0 ? p.index / p.total : 0) * 35); // 35 → 70
-    case "learning":
-      return Math.round(70 + (p.total > 0 ? p.index / p.total : 0) * 30); // 70 → 100
+      return Math.round(35 + (p.total > 0 ? p.index / p.total : 0) * 60); // 35 → 95
   }
 }
 

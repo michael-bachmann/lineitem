@@ -46,6 +46,7 @@ export const amazonAdapter: RetailerAdapter = {
         tabId,
         charges,
         maxPages,
+        signal,
         onScrapeProgress,
       );
       if (signedOut) {
@@ -92,7 +93,7 @@ export const amazonAdapter: RetailerAdapter = {
           continue;
         }
 
-        matchedOrders.push({
+        const matchedOrder = {
           order: {
             retailer: "amazon",
             orderId,
@@ -101,7 +102,9 @@ export const amazonAdapter: RetailerAdapter = {
             refund: result.refund,
           },
           charges: pairs.map(([charge]) => charge),
-        });
+        };
+        matchedOrders.push(matchedOrder);
+        await options?.onOrder?.(matchedOrder);
       }
 
       const allUnmatched = [
@@ -137,6 +140,7 @@ async function paginateAndMatch(
   tabId: number,
   charges: YnabCharge[],
   maxPages: number,
+  signal?: AbortSignal,
   onProgress?: (event: ScrapeProgress) => void,
 ): Promise<PaginateResult> {
   // This walk state is foundational, not a cleanup target: paginating the
@@ -159,6 +163,7 @@ async function paginateAndMatch(
   let pagesWalked = 0;
 
   for (let i = 0; i < maxPages; i++) {
+    signal?.throwIfAborted();
     // The page never reached a readable state in time — stop, keeping whatever
     // we already matched (a re-run reattempts the rest) rather than throwing it
     // all away. Log it: a premature stop here is a likely cause of under-matching.

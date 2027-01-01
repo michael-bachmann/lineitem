@@ -100,16 +100,8 @@ export interface LearnEntry {
   categoryId: string;
 }
 
-/** Progress event emitted by learnFromApproval after each embedding chunk
- *  completes. `index` is the cumulative item count processed so far. */
-export interface LearnProgress {
-  index: number;
-  total: number;
-}
-
-/** Chunk size for embedding during learn. Sized to give roughly one progress
- *  event every couple seconds on CPU (the model takes ~50-200ms per item),
- *  smooth enough for a progress bar without overwhelming the message channel. */
+/** Chunk size for embedding during learn — how many items go without a vector
+ *  when one embedding call fails (see safeEmbedBatch). */
 const LEARN_CHUNK_SIZE = 25;
 
 /** Embed a chunk of titles; on failure, fall back to null per entry so the
@@ -133,7 +125,7 @@ function buildProductEmbedding(
   planId: string,
   entry: LearnEntry,
   embedding: Float32Array,
-  now: string,
+  lastSeen: string,
 ): ProductEmbedding {
   return {
     id,
@@ -141,7 +133,7 @@ function buildProductEmbedding(
     categoryId: entry.categoryId,
     title: entry.title,
     embedding,
-    lastSeen: now,
+    lastSeen,
   };
 }
 
@@ -151,30 +143,25 @@ function buildProductEmbedding(
  * plan the approval was made on. When embedBatch fails, the cache row still
  * gets written; the embedding is just skipped for that entry.
  *
- * Embedding is chunked so a long approval (e.g. backfill, hundreds of items)
- * can stream progress to the caller. `onProgress` fires after each chunk
- * completes with the cumulative item count.
+ * `lastSeen` is when the items were bought or approved, as an ISO date or
+ * timestamp: now for an approval, the transaction's date for backfill. A full
+ * category keeps its most recently seen items.
  */
 export async function learnFromApproval(
   planId: string,
   retailer: string,
   entries: readonly LearnEntry[],
-  onProgress?: (p: LearnProgress) => void,
+  lastSeen: string = new Date().toISOString(),
 ): Promise<void> {
   if (entries.length === 0) return;
 
-  const total = entries.length;
-  // Embed chunk by chunk so a long approval can stream progress. Each chunk
-  // completes before the next starts (the embedder is one shared model), and
-  // the cumulative item count after chunk `i` is (i + 1) * size, capped at total.
+  // Each chunk completes before the next starts (the embedder is one shared
+  // model).
   const embeddings = (
-    await mapSeries(chunk(entries, LEARN_CHUNK_SIZE), async (group, i) => {
-      const vectors = await safeEmbedBatch(group.map((e) => e.title));
-      onProgress?.({ index: Math.min((i + 1) * LEARN_CHUNK_SIZE, total), total });
-      return vectors;
-    })
+    await mapSeries(chunk(entries, LEARN_CHUNK_SIZE), (group) =>
+      safeEmbedBatch(group.map((e) => e.title)),
+    )
   ).flat();
-  const now = new Date().toISOString();
 
   // Cache writes go through unconditionally for every entry.
   const learnedRows = entries.map((entry) =>
@@ -183,12 +170,18 @@ export async function learnFromApproval(
 
   // Embedding writes are gated on having a vector. Plan eviction against
   // this plan's existing embedding pool only.
+  const existingEmbeddings = await getAllProductEmbeddings(planId);
+  const seenBefore = new Map(existingEmbeddings.map((r) => [r.id, r.lastSeen]));
   const embeddingRows = entries.flatMap((entry, i): ProductEmbedding[] => {
     const vec = embeddings[i];
     if (!vec) return [];
-    return [buildProductEmbedding(learnedKey(planId, retailer, entry.productId), planId, entry, vec, now)];
+    const id = learnedKey(planId, retailer, entry.productId);
+    // Backfill can reach an older order of a product after a newer one, or
+    // after a real approval. The product's date must not move back.
+    const previous = seenBefore.get(id);
+    const latest = previous && previous > lastSeen ? previous : lastSeen;
+    return [buildProductEmbedding(id, planId, entry, vec, latest)];
   });
-  const existingEmbeddings = await getAllProductEmbeddings(planId);
   const { toDelete } = planEviction(existingEmbeddings, embeddingRows, PER_CATEGORY_CAP);
 
   await Promise.all(learnedRows.map(putLearnedProduct));

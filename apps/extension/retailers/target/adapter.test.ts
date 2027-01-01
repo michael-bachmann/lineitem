@@ -318,6 +318,55 @@ describe("targetAdapter.scrapeMatchedOrders (coordinator)", () => {
     expect(res.matched[0]!.charges).toEqual([c]);
   });
 
+  it("hands each online order over as it is read, and waits for that before loading the next", async () => {
+    const a = charge({ ynabTransactionId: "tx-a", amountCents: 1000, date: "2026-06-01" });
+    const b = charge({ ynabTransactionId: "tx-b", amountCents: 2000, date: "2026-06-01" });
+    const detail = (invoiceId: string, cents: number): TargetPageResult => ({
+      pageKind: "invoice-detail",
+      orderId: "O1",
+      invoiceId,
+      detail: {
+        isRefund: false,
+        items: [{ productId: "P1", title: "Thing", unitPriceCents: cents, quantity: 1, amountCents: cents }],
+        itemSubtotalCents: cents,
+        invoiceTotalCents: cents,
+        paymentLines: [{ cardLabel: "visa", isGiftCard: false, amountCents: cents }],
+      },
+    });
+    queueResults(
+      {
+        pageKind: "orders",
+        hasMore: false,
+        fingerprint: "f1",
+        orders: [{ orderId: "O1", date: "2026-06-01", orderTotalCents: 5000 }],
+      },
+      {
+        pageKind: "invoices",
+        orderId: "O1",
+        invoices: [
+          { invoiceId: "INV1", date: "2026-06-01", amountCents: 1000, isRefund: false },
+          { invoiceId: "INV2", date: "2026-06-01", amountCents: 2000, isRefund: false },
+        ],
+      },
+      detail("INV1", 1000),
+      { pageKind: "order-images", orderId: "O1", imageMap: {} },
+      detail("INV2", 2000),
+    );
+    const steps: string[] = [];
+    vi.mocked(browser.tabs.update).mockImplementation((async (_tabId: number, props: { url: string }) => {
+      if (/INV/.test(props.url)) steps.push(`load ${/INV\d/.exec(props.url)![0]}`);
+    }) as never);
+
+    await targetAdapter.scrapeMatchedOrders([a, b], {
+      onOrder: async (m) => {
+        await new Promise((resolve) => setTimeout(resolve));
+        steps.push(`saved ${m.charges[0]!.ynabTransactionId}`);
+      },
+    });
+
+    expect(steps).toEqual(["load INV1", "saved tx-a", "load INV2", "saved tx-b"]);
+  });
+
   describe("a pending refund reaches back a return window", () => {
     // Real case: a 12/19 in-store return of an item from an 11/14 online
     // order. The refund is an invoice on that order, but the list walk stopped
@@ -611,6 +660,18 @@ describe("targetAdapter.scrapeMatchedOrders (coordinator)", () => {
       expect(refundMatch.order.orderId).toBe("instore-R4");
       expect(refundMatch.order.refund).toEqual({ itemCents: 6250, taxCents: 515, totalCents: 6765 });
       expect(refundMatch.order.items).toHaveLength(1);
+    });
+
+    it("hands over everything one receipt resolves", async () => {
+      const purchase = charge({ ynabTransactionId: "yt-p", amountCents: 10065, date: "2026-04-07", isRefund: false });
+      const refund = charge({ ynabTransactionId: "yt-r", amountCents: 6765, date: "2026-05-02", isRefund: true });
+      queueResults(emptyOnlineOrders, emptyOnlineOrders, mixedStoreOrder, mixedDetail);
+      const onOrder = vi.fn(async () => {});
+
+      const res = await targetAdapter.scrapeMatchedOrders([purchase, refund], { onOrder });
+
+      expect(onOrder.mock.calls).toEqual(res.matched.map((m) => [m]));
+      expect(onOrder).toHaveBeenCalledTimes(2);
     });
 
     it("matches a refund charge on its own via Phase 5b even when the purchase side isn't in this batch", async () => {

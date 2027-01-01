@@ -38,10 +38,10 @@ export interface BackfillOptions {
 }
 
 /**
- * Walk approved YNAB transactions since `fromDate`, scrape their orders,
- * persist them through the same pipeline pieces sync uses (`verifyScrape`,
- * `distributeOrder`, `putAllocatedTransactions`), then feed the items into
- * `learnFromApproval` to bootstrap the embedding pool.
+ * Walk approved YNAB transactions since `fromDate` and scrape their orders.
+ * Each order, as it is read, is run through the same pipeline pieces sync uses
+ * (`verifyScrape`, `distributeOrder`), fed into `learnFromApproval` to bootstrap
+ * the embedding pool, then persisted (`putAllocatedTransactions`).
  *
  * `AllocatedTransaction` serves as the "we've processed this tx" marker —
  * shared with sync. Re-running skips anything already in that store, which
@@ -288,14 +288,38 @@ async function runForRetailer(
 
   // Reset the indicator to THIS retailer's first phase up front, before the
   // adapter opens its tab and starts walking. Without this, the previous
-  // retailer's last "Learning N of N" line stays on screen for the whole
+  // retailer's last "Scraping order N of N" line stays on screen for the whole
   // (silent) tab-open + list-walk window.
   ctx.onProgress?.({ status: "listing", retailer: retailerId, count: 0 });
 
+  // Tallied as each order is saved, so a throw partway keeps what came before.
+  const totals: RetailerTotals = { matched: 0, unmatched: 0, failed: 0, itemsWritten: 0 };
+  let chargesHandled = 0;
+
+  /** Learn from and persist one order as soon as it's read, so a cancel (or the
+   *  service worker being stopped) keeps every order up to that point. */
+  async function saveOrder(matchedEntry: { order: ScrapedOrder; charges: YnabCharge[] }) {
+    const outcome = processMatchedOrder(matchedEntry, txById);
+    if (outcome.kind === "ok") {
+      // Order matters: learn first (best-effort), then persist the allocation.
+      // AllocatedTransaction is the dedup marker for re-runs — writing it
+      // before learn would let a learn failure leave a tx marked "processed"
+      // with nothing actually learned.
+      await learnFromApproval(ctx.planId, retailerId, outcome.entries, outcome.allocated.date);
+      await putAllocatedTransactions([outcome.allocated]);
+      totals.matched += 1;
+      totals.itemsWritten += outcome.entries.length;
+    } else if (outcome.kind === "ambiguous") {
+      totals.unmatched += outcome.chargeCount;
+    }
+    chargesHandled += matchedEntry.charges.length;
+  }
+
   try {
-    const { matched, unmatched, blocked } = await adapter.scrapeMatchedOrders(charges, {
+    const { unmatched, blocked } = await adapter.scrapeMatchedOrders(charges, {
       maxPages: BACKFILL_MAX_PAGES,
       signal: ctx.signal,
+      onOrder: saveOrder,
       // Re-emit the adapter's phase events with the retailer attached.
       onScrapeProgress: (e) =>
         ctx.onProgress?.(
@@ -307,23 +331,8 @@ async function runForRetailer(
 
     // The adapter checks the signal between detail-page scrapes but not
     // after the last one returns. Catch the "cancel landed during the
-    // final scrape" window before we commit anything downstream.
+    // final scrape" window so the run still ends as cancelled.
     ctx.signal?.throwIfAborted();
-
-    const outcomes = matched.map((m) => processMatchedOrder(m, txById));
-    const entries = outcomes.flatMap((o) => (o.kind === "ok" ? o.entries : []));
-    const allocations = outcomes.flatMap((o) => (o.kind === "ok" ? [o.allocated] : []));
-
-    // Order matters: learn first (best-effort), then persist allocations.
-    // AllocatedTransaction is the dedup marker for re-runs — writing it
-    // before learn would let a learn failure leave a tx marked "processed"
-    // with nothing actually learned.
-    if (entries.length > 0) {
-      await learnFromApproval(ctx.planId, retailerId, entries, ({ index, total }) =>
-        ctx.onProgress?.({ status: "learning", retailer: retailerId, index, total }),
-      );
-    }
-    if (allocations.length > 0) await putAllocatedTransactions(allocations);
 
     // A charge the adapter skipped because its page couldn't be read counts as
     // a "failed" (couldn't-be-read) rather than a genuine no-match, so the UI's
@@ -331,12 +340,9 @@ async function runForRetailer(
     const readFailed = unmatched.filter((u) => u.reason === READ_FAILED_REASON).length;
 
     return {
-      matched: outcomes.filter((o) => o.kind === "ok").length,
-      unmatched:
-        sumBy(outcomes, (o) => (o.kind === "ambiguous" ? o.chargeCount : 0)) +
-        (unmatched.length - readFailed),
+      ...totals,
+      unmatched: totals.unmatched + (unmatched.length - readFailed),
       failed: readFailed,
-      itemsWritten: entries.length,
       blocked: blocked?.reason,
       blockedUrl: blocked?.url,
     };
@@ -345,6 +351,6 @@ async function runForRetailer(
     // recording the cancellation as a "scrape failure" for this batch.
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     console.error("[backfill] retailer", retailerId, "scrape threw:", err);
-    return { matched: 0, unmatched: 0, failed: group.length, itemsWritten: 0 };
+    return { ...totals, failed: group.length - chargesHandled };
   }
 }
