@@ -152,7 +152,7 @@ describe("performSync — per-retailer isolation", () => {
     // tx-3 is cached, so it takes the fast path and never reaches the scrape loop.
     const cached = {
       ynabTransactionId: "tx-3", orderKey: "amazon:O", retailer: "amazon",
-      date: "2026-04-01", amountCents: 10000, isRefund: false, items: [],
+      date: "2026-04-01", amountCents: 1000, isRefund: false, items: [],
     };
     getAllocatedTransactionMock.mockImplementation(async (id: string) =>
       id === "tx-3" ? cached : undefined,
@@ -191,6 +191,77 @@ describe("performSync — per-retailer isolation", () => {
     expect(byId("tx-2")?.matchStatus.status).toBe("no_match");
     // The fast-path cached transaction survived the sibling retailer's failure.
     expect(byId("tx-3")?.matchStatus.status).toBe("matched");
+  });
+});
+
+describe("performSync — cached rows", () => {
+  const cachedRow = {
+    ynabTransactionId: "tx-1", orderKey: "amazon:O", retailer: "amazon",
+    date: "2026-04-01", amountCents: 1000, isRefund: false, items: [],
+  };
+
+  // `amount` is YNAB's signed milliunits; the cached row holds positive cents.
+  it.each([
+    ["a changed amount", -12000, false],
+    ["a changed direction", 10000, true],
+  ])("reads the order again after %s", async (_case, amount, isRefund) => {
+    getUnapprovedTransactionsMock.mockResolvedValue([tx({ amount })]);
+    getAllocatedTransactionMock.mockResolvedValue(cachedRow);
+    scrapeMock.mockResolvedValue({ matched: [], unmatched: [] });
+
+    await performSync();
+
+    expect(scrapeMock).toHaveBeenCalledWith([
+      expect.objectContaining({
+        ynabTransactionId: "tx-1",
+        amountCents: Math.abs(amount) / 10,
+        isRefund,
+      }),
+    ]);
+  });
+
+  it.each([
+    ["purchase", -10000, false],
+    ["refund", 10000, true],
+  ])("uses the cached split for an unchanged %s", async (_case, amount, isRefund) => {
+    getUnapprovedTransactionsMock.mockResolvedValue([tx({ amount })]);
+    getAllocatedTransactionMock.mockResolvedValue({ ...cachedRow, isRefund });
+
+    const result = await performSync();
+
+    expect(scrapeMock).not.toHaveBeenCalled();
+    if (!("queue" in result)) throw new Error("expected a queue");
+    expect(result.queue[0]?.matchStatus.status).toBe("matched");
+  });
+});
+
+describe("performSync — memos", () => {
+  // Approving reads the memo off the stored row, so each sync has to record
+  // what YNAB holds now, for cached orders as well as newly read ones.
+  it("stores each matched transaction's current memo", async () => {
+    getUnapprovedTransactionsMock.mockResolvedValue([
+      tx({ id: "tx-cached", memo: "written since the order was read" }),
+      tx({ id: "tx-new", memo: "Birthday present" }),
+    ]);
+    const row = (ynabTransactionId: string) => ({
+      ynabTransactionId, orderKey: "amazon:O", retailer: "amazon",
+      date: "2026-04-01", amountCents: 1000, isRefund: false, items: [],
+    });
+    getAllocatedTransactionMock.mockImplementation(async (id: string) =>
+      id === "tx-cached" ? { ...row(id), memo: null } : undefined,
+    );
+    scrapeMock.mockResolvedValue({
+      matched: [{ order: { orderId: "O", items: [] }, charges: [charge("tx-new")] }],
+      unmatched: [],
+    });
+    distributeOrderMock.mockReturnValue({ allocated: [row("tx-new")], failures: [] });
+
+    await performSync();
+
+    expect(putAllocatedTransactionsMock).toHaveBeenCalledWith([
+      { ...row("tx-cached"), memo: "written since the order was read" },
+      { ...row("tx-new"), memo: "Birthday present" },
+    ]);
   });
 });
 

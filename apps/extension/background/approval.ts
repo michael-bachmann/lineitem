@@ -18,7 +18,7 @@ import type {
   LearnedProduct,
   ProductEmbedding,
 } from "@/lib/types";
-import { chunk, groupBy } from "remeda";
+import { chunk, groupBy, uniqueBy } from "remeda";
 import { mapSeries } from "@/lib/async";
 
 /** Check whether all items share the same category. */
@@ -73,11 +73,13 @@ export function buildSubtransactions(
   choices: ApprovalItem[],
 ): Array<{ amount: number; category_id: string; memo: string | null }> {
   const sign = tx.isRefund ? 10 : -10; // YNAB milliunits; outflows negative
-  const choiceById = new Map(choices.map((c) => [c.productId, c.categoryId]));
+  // The same product can be on two lines with different categories, so each
+  // choice is used once, in line order.
+  const choicesByProduct = groupBy(choices, (c) => c.productId);
 
   const joined = tx.items.map((item) => ({
     item,
-    categoryId: choiceById.get(item.productId)!,
+    categoryId: choicesByProduct[item.productId]!.shift()!.categoryId,
   }));
 
   const byCategory = groupBy(joined, (j) => j.categoryId);
@@ -215,7 +217,7 @@ export async function approveTransaction(
       ? {
           category_id: items[0]!.categoryId,
           approved: true,
-          memo: buildMemo(tx.items.map((it) => it.title)),
+          ...(tx.memo ? {} : { memo: buildMemo(tx.items.map((it) => it.title)) }),
         }
       : { subtransactions: buildSubtransactions(tx, items), approved: true };
 
@@ -223,9 +225,11 @@ export async function approveTransaction(
 
     // Join each approved item's category choice with its title from the
     // persisted transaction. ApprovalItem only has (productId, categoryId);
-    // titles live on tx.items, which is the authoritative scrape record.
+    // titles live on tx.items, which is the authoritative scrape record. History
+    // holds one category per product, so a product on two lines is learned once,
+    // with its last line's category.
     const categoryById = new Map(items.map((c) => [c.productId, c.categoryId]));
-    const learnEntries: LearnEntry[] = tx.items.flatMap((it) => {
+    const learnEntries: LearnEntry[] = uniqueBy(tx.items, (it) => it.productId).flatMap((it) => {
       const categoryId = categoryById.get(it.productId);
       return categoryId ? [{ productId: it.productId, title: it.title, categoryId }] : [];
     });

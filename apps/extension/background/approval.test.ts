@@ -210,6 +210,53 @@ describe("buildSubtransactions", () => {
   });
 });
 
+describe("the same product on two lines", () => {
+  const line = (productId: string, title: string, cents: number) => ({
+    productId, title, imageUrl: "", unitPriceCents: cents, quantity: 1, refundedAmountCents: 0, allocatedCents: cents,
+  });
+  const batteries = makeTx({
+    amountCents: 3000,
+    items: [line("B01", "Batteries", 1000), line("B01", "Batteries", 2000)],
+  });
+
+  it("gives each line the category chosen for it", () => {
+    expect(
+      buildSubtransactions(batteries, [
+        { productId: "B01", categoryId: "cat-gifts" },
+        { productId: "B01", categoryId: "cat-household" },
+      ]),
+    ).toEqual([
+      { amount: -10000, category_id: "cat-gifts", memo: "Batteries" },
+      { amount: -20000, category_id: "cat-household", memo: "Batteries" },
+    ]);
+  });
+
+  it("learns one category and one embedding, without evicting an extra row", async () => {
+    // A full category: one new product should push out exactly one old row.
+    for (let i = 0; i < 50; i++) {
+      const id = `fake-plan:amazon:seed${i}`;
+      embeddingStore.set(id, {
+        id,
+        planId: "fake-plan",
+        categoryId: "cat-household",
+        title: `seed${i}`,
+        embedding: new Float32Array(384),
+        lastSeen: `2026-01-${String(i + 1).padStart(2, "0")}T00:00:00Z`,
+      });
+    }
+    allocatedStore.set("txn-1", batteries);
+
+    await approveTransaction("txn-1", [
+      { productId: "B01", categoryId: "cat-gifts" },
+      { productId: "B01", categoryId: "cat-household" },
+    ]);
+
+    expect(learnedStore.get("fake-plan:amazon:B01")?.categoryId).toBe("cat-household");
+    expect(embeddingStore.get("fake-plan:amazon:B01")?.categoryId).toBe("cat-household");
+    expect(embeddingStore.size).toBe(50);
+  });
+});
+
 describe("approveTransaction — memo", () => {
   it("writes an item-list memo even when every item shares one category (no subtransactions)", async () => {
     const tx: AllocatedTransaction = {
@@ -236,6 +283,54 @@ describe("approveTransaction — memo", () => {
       approved: true,
       memo: "Apple, Bread",
     });
+  });
+});
+
+describe("existing memos", () => {
+  const item = (productId: string, title: string) => ({
+    productId, title, imageUrl: "", unitPriceCents: 1500, quantity: 1, refundedAmountCents: 0, allocatedCents: 1500,
+  });
+  const learn = (productId: string, categoryId: string) => {
+    const id = `fake-plan:amazon:${productId}`;
+    learnedStore.set(id, { id, planId: "fake-plan", categoryId });
+  };
+  const lastUpdate = () => vi.mocked(updateTransaction).mock.lastCall![2];
+
+  it("approveTransaction keeps a memo the user wrote", async () => {
+    allocatedStore.set("txn-1", makeTx({ memo: "Birthday present", items: [item("A", "Apple")] }));
+
+    await approveTransaction("txn-1", [{ productId: "A", categoryId: "cat-gifts" }]);
+
+    expect(lastUpdate()).toStrictEqual({ category_id: "cat-gifts", approved: true });
+  });
+
+  it("approveBatch keeps a memo the user wrote", async () => {
+    learn("A", "cat-gifts");
+    allocatedStore.set("txn-1", makeTx({ memo: "Birthday present", items: [item("A", "Apple")] }));
+
+    await approveBatch(["txn-1"]);
+
+    expect(lastUpdate()).toStrictEqual({ category_id: "cat-gifts", approved: true });
+  });
+
+  it.each([null, ""])("writes the item list when the memo is %j", async (memo) => {
+    allocatedStore.set("txn-1", makeTx({ memo, items: [item("A", "Apple")] }));
+
+    await approveTransaction("txn-1", [{ productId: "A", categoryId: "cat-gifts" }]);
+
+    expect(lastUpdate()).toStrictEqual({ category_id: "cat-gifts", approved: true, memo: "Apple" });
+  });
+
+  it("leaves the parent memo alone on a split", async () => {
+    allocatedStore.set("txn-1", makeTx({ items: [item("A", "Apple"), item("B", "Bread")] }));
+
+    await approveTransaction("txn-1", [
+      { productId: "A", categoryId: "cat-gifts" },
+      { productId: "B", categoryId: "cat-groceries" },
+    ]);
+
+    expect(lastUpdate()).not.toHaveProperty("memo");
+    expect(lastUpdate().subtransactions?.map((s) => s.memo)).toEqual(["Apple", "Bread"]);
   });
 });
 

@@ -72,9 +72,16 @@ async function performSyncInner(): Promise<SyncResult> {
     );
 
     // 3. PERSIST the allocations (atomic batch), then 4. CLASSIFY them into
-    //    matched queue entries.
+    //    matched queue entries. Cached rows are written back too, so every row
+    //    holds the memo YNAB has now and approving can keep one the user wrote.
     const allocated = outcomes.flatMap((o) => o.allocated);
-    await putAllocatedTransactions(allocated);
+    const cached = fastPath.flatMap((e) =>
+      e.matchStatus.status === "matched" ? [e.matchStatus.order] : [],
+    );
+    const memoById = new Map(charges.map(({ tx }) => [tx.id, tx.memo]));
+    await putAllocatedTransactions(
+      [...cached, ...allocated].map((at) => ({ ...at, memo: memoById.get(at.ynabTransactionId) })),
+    );
     const matchedEntries = await classifyAllocations(allocated, entryById, settings.planId);
 
     // 5. QUEUE: cached fast-path + freshly-matched + everything that didn't
@@ -111,7 +118,9 @@ async function identifyScrapeCharges(planId: string): Promise<TaggedCharge[]> {
 }
 
 /** Split tagged charges into the ones already cached — returned as ready
- *  `matched` queue entries — and the ones that still need a scrape. Sequential:
+ *  `matched` queue entries — and the ones that still need a scrape. A row cached
+ *  for a different amount or direction splits the old total, so it's read again
+ *  (the new row replaces it). Sequential:
  *  one IDB read (and, for hits, one classification) at a time. */
 async function triageCharges(
   charges: TaggedCharge[],
@@ -119,7 +128,10 @@ async function triageCharges(
 ): Promise<{ fastPath: QueueEntry[]; needsScraping: TaggedCharge[] }> {
   const triaged = await mapSeries(charges, async (entry) => {
     const cached = await getAllocatedTransaction(entry.tx.id);
-    return cached
+    const isCurrent =
+      cached?.amountCents === entry.charge.amountCents &&
+      cached.isRefund === entry.charge.isRefund;
+    return isCurrent
       ? { kind: "fast" as const, entry: await toMatchedEntry(cached, entry, planId) }
       : { kind: "scrape" as const, entry };
   });

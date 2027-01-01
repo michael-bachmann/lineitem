@@ -36,6 +36,7 @@ export default function DetailView({ entry, categories, hasNext, onBack, onAppro
     }, new Map<number, string>());
   });
   const [approving, setApproving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   // Only matched entries open the detail screen — non-matched states resolve
   // inline on the queue (sign-in via the resolution card; no_match/error are
@@ -91,8 +92,11 @@ export default function DetailView({ entry, categories, hasNext, onBack, onAppro
       categoryId: selectedCategories.get(i)!,
     }));
     setApproving(true);
+    setError(null);
     try {
       await onApprove(ynabTransaction.id, items);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Approve failed");
     } finally {
       setApproving(false);
     }
@@ -151,7 +155,7 @@ export default function DetailView({ entry, categories, hasNext, onBack, onAppro
           const item = classifiedItems[i]!;
           return (
             <ItemCard
-              key={item.productId}
+              key={i}
               title={item.title}
               imageUrl={item.imageUrl}
               unitPriceCents={item.unitPriceCents}
@@ -178,6 +182,14 @@ export default function DetailView({ entry, categories, hasNext, onBack, onAppro
       />
 
       <div className="sticky bottom-0 -mx-4 -mb-4 px-4 pb-4 pt-3 [background:linear-gradient(180deg,transparent,var(--bg)_38%)]">
+        {error && (
+          <div
+            role="alert"
+            className="mb-2 rounded-card border border-danger-line bg-danger-weak px-[13px] py-[11px] text-[13px] leading-[1.5] text-danger"
+          >
+            {error}
+          </div>
+        )}
         <Button
           variant="primary"
           disabled={uncats > 0}
