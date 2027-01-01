@@ -607,7 +607,7 @@ export const targetAdapter: RetailerAdapter = {
       }
       throw err;
     } finally {
-      if (weOpenedTab) void closeRetailerTab(tabId);
+      void closeRetailerTab(tabId, weOpenedTab);
     }
   },
 };

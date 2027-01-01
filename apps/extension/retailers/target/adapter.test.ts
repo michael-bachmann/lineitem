@@ -167,7 +167,14 @@ describe("targetAdapter.scrapeMatchedOrders (coordinator)", () => {
     const res = await targetAdapter.scrapeMatchedOrders([c]);
     expect(res.matched).toEqual([]);
     expect(res.blocked).toEqual({ reason: "signed_out", charges: [c] });
-    expect(closeRetailerTab).toHaveBeenCalledWith(1); // finally-block cleanup ran
+    expect(closeRetailerTab).toHaveBeenCalledWith(1, true); // finally-block cleanup ran
+  });
+
+  it("releases a reused tab when the scrape ends, so a later one can use it", async () => {
+    openRetailerTab.mockResolvedValue({ tabId: 1, weOpenedTab: false });
+    awaitPageResult.mockRejectedValue(new Error("Tab 1 was closed"));
+    await targetAdapter.scrapeMatchedOrders([charge({})]);
+    expect(closeRetailerTab).toHaveBeenCalledWith(1, false);
   });
 
   it("surfaces a step_up block with the gated URL and keeps partial results when a gated page hits login", async () => {

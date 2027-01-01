@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   navigateTab,
   waitForContentReady,
+  openRetailerTab,
   closeRetailerTab,
+  showRetailerPage,
   awaitPageResult,
   deliverPageResult,
   clearTabPageResults,
@@ -112,6 +114,202 @@ describe("navigateTab", () => {
   });
 });
 
+// Never reused across tests: which tabs are in use is module-level state.
+let nextTabId = 1000;
+
+interface FakeTab {
+  id: number;
+  url?: string;
+  pendingUrl?: string;
+  status: string;
+  active: boolean;
+  windowId: number;
+}
+
+/** A browser whose tabs remember their URL. Navigations and new tabs finish
+ *  loading at once, unless `hangs` is set (then the page never loads). */
+function stubBrowserTabs(...initial: Partial<FakeTab>[]) {
+  const open: FakeTab[] = initial.map((t) => ({
+    id: nextTabId++, status: "complete", active: false, windowId: 1, ...t,
+  }));
+  const fake = {
+    open,
+    hangs: false,
+    focusWindow: vi.fn(async () => {}),
+    tabs: {
+      ...makeTabsMock(),
+      query: vi.fn(async ({ windowId }: { windowId?: number }) =>
+        open.filter((t) => windowId === undefined || t.windowId === windowId).map((t) => ({ ...t }))),
+      get: vi.fn(async (id: number) => {
+        const tab = open.find((t) => t.id === id);
+        if (!tab) throw new Error(`No tab with id: ${id}`);
+        return { ...tab };
+      }),
+      create: vi.fn(async ({ url, active }: { url: string; active: boolean }) => {
+        const tab = { id: nextTabId++, url, active, status: fake.hangs ? "loading" : "complete", windowId: 1 };
+        open.push(tab);
+        return { ...tab };
+      }),
+      update: vi.fn(async (id: number, props: { url?: string; active?: boolean }) => {
+        Object.assign(open.find((t) => t.id === id)!, props);
+        if (props.url && !fake.hangs) fake.tabs.fireUpdated(id, { status: "complete" });
+      }),
+      remove: vi.fn(async (id: number) => {
+        open.splice(open.findIndex((t) => t.id === id), 1);
+      }),
+    },
+  };
+  vi.stubGlobal("browser", { tabs: fake.tabs, windows: { update: fake.focusWindow } });
+  return fake;
+}
+
+const ORDERS = "https://www.target.com/orders";
+const TRANSACTIONS = "https://www.amazon.com/cpe/yourpayments/transactions";
+
+describe("openRetailerTab", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ["an Amazon checkout", "https://www.amazon.com/gp/buy/spc/handlers/display.html", TRANSACTIONS],
+    ["an Amazon order page", "https://www.amazon.com/gp/css/summary/edit.html?orderID=1", TRANSACTIONS],
+    ["a Target cart", "https://www.target.com/cart", ORDERS],
+    ["a path that only starts like the order pages", "https://www.target.com/orders-help", ORDERS],
+    ["a login page that will return to the order pages", "https://www.target.com/login?redirect=/orders/", ORDERS],
+    ["the same path on another host", "https://help.target.com/orders", ORDERS],
+  ])("leaves %s alone and opens its own background tab", async (_page, url, startUrl) => {
+    const { open, tabs } = stubBrowserTabs({ url, active: true });
+    const theirs = open[0]!.id;
+    const result = await openRetailerTab(startUrl);
+    expect(result).toEqual({ tabId: open[1]!.id, weOpenedTab: true });
+    expect(tabs.create).toHaveBeenCalledWith({ url: startUrl, active: false });
+    expect(tabs.update).not.toHaveBeenCalled();
+
+    await closeRetailerTab(result!.tabId, true);
+    expect(open.map((t) => [t.id, t.url])).toEqual([[theirs, url]]);
+  });
+
+  it.each([
+    ["has no visible URL", { url: undefined }],
+    ["hasn't loaded anything yet", { url: "", pendingUrl: ORDERS, status: "loading" }],
+    ["is on its way from the order pages to the cart", {
+      url: ORDERS, pendingUrl: "https://www.target.com/cart", status: "loading",
+    }],
+  ])("leaves a tab alone that %s", async (_state, tab) => {
+    const { open, tabs } = stubBrowserTabs(tab);
+    const result = await openRetailerTab(ORDERS);
+    expect(result).toEqual({ tabId: open[1]!.id, weOpenedTab: true });
+    expect(tabs.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the orders list", ORDERS, ORDERS],
+    ["the orders list with a query string", `${ORDERS}?lnk=acct_nav`, ORDERS],
+    ["a page below the orders list", `${ORDERS}/123/invoices/456`, ORDERS],
+    ["the transactions page", `${TRANSACTIONS}?ref_=abc`, TRANSACTIONS],
+  ])("reuses an idle tab on %s", async (_page, url, startUrl) => {
+    const { open, tabs } = stubBrowserTabs({ url });
+    await expect(openRetailerTab(startUrl)).resolves.toEqual({ tabId: open[0]!.id, weOpenedTab: false });
+    expect(tabs.create).not.toHaveBeenCalled();
+    expect(open[0]!.url).toBe(startUrl);
+  });
+
+  it("prefers the order-page tab that's in front (a hidden one can't load the in-store list)", async () => {
+    const { open } = stubBrowserTabs({ url: ORDERS }, { url: `${ORDERS}/123`, active: true });
+    const result = await openRetailerTab(ORDERS);
+    expect(result).toEqual({ tabId: open[1]!.id, weOpenedTab: false });
+  });
+
+  it("doesn't share a tab another scrape is using, whether it was reused or opened by that scrape", async () => {
+    const { open } = stubBrowserTabs({ url: ORDERS });
+    const first = await openRetailerTab(ORDERS);
+    const second = await openRetailerTab(ORDERS);
+    const third = await openRetailerTab(ORDERS);
+    expect(first).toEqual({ tabId: open[0]!.id, weOpenedTab: false });
+    expect(second).toEqual({ tabId: open[1]!.id, weOpenedTab: true });
+    expect(third).toEqual({ tabId: open[2]!.id, weOpenedTab: true });
+  });
+
+  it("gives two scrapes that start together different tabs", async () => {
+    stubBrowserTabs({ url: ORDERS });
+    const [a, b] = await Promise.all([openRetailerTab(ORDERS), openRetailerTab(ORDERS)]);
+    expect(a!.tabId).not.toBe(b!.tabId);
+  });
+
+  it("reuses a tab again once the scrape using it is done, and leaves it open", async () => {
+    const { open } = stubBrowserTabs({ url: ORDERS }, { url: "https://example.com/" });
+    const first = await openRetailerTab(ORDERS);
+    await closeRetailerTab(first!.tabId, first!.weOpenedTab);
+    expect(open).toHaveLength(2);
+    await expect(openRetailerTab(ORDERS)).resolves.toEqual(first);
+  });
+
+  it("doesn't pick up a tab that a finished scrape is still closing", async () => {
+    const { open } = stubBrowserTabs({ url: "https://example.com/" });
+    const first = await openRetailerTab(ORDERS);
+    const closing = closeRetailerTab(first!.tabId, true);
+    const second = await openRetailerTab(ORDERS);
+    await closing;
+    expect(open.map((t) => t.id)).toContain(second!.tabId);
+  });
+
+  it("releases a reused tab, without closing it, when it fails to load", async () => {
+    vi.useFakeTimers();
+    const fake = stubBrowserTabs({ url: `${ORDERS}/123` }, { url: "https://example.com/" });
+    fake.hangs = true;
+    const failed = expect(openRetailerTab(ORDERS)).rejects.toThrow(/did not finish loading/);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await failed;
+
+    fake.hangs = false;
+    await expect(openRetailerTab(ORDERS)).resolves.toEqual({ tabId: fake.open[0]!.id, weOpenedTab: false });
+  });
+
+  it("closes a new tab that fails to load", async () => {
+    vi.useFakeTimers();
+    const fake = stubBrowserTabs({ url: "https://www.target.com/cart" });
+    fake.hangs = true;
+    const failed = expect(openRetailerTab(ORDERS)).rejects.toThrow(/did not finish loading/);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await failed;
+    expect(fake.open.map((t) => t.url)).toEqual(["https://www.target.com/cart"]);
+  });
+});
+
+describe("showRetailerPage", () => {
+  const GATED = `${ORDERS}/123/invoices`;
+
+  it("brings a tab already at the page to the front without reloading it", async () => {
+    const { open, tabs, focusWindow } = stubBrowserTabs({ url: ORDERS }, { url: GATED, windowId: 2 });
+    await showRetailerPage(GATED);
+    expect(tabs.update.mock.calls).toEqual([[open[1]!.id, { active: true }]]);
+    expect(focusWindow).toHaveBeenCalledWith(2, { focused: true });
+    expect(tabs.create).not.toHaveBeenCalled();
+  });
+
+  it("opens the page in a new tab in front, leaving tabs on other pages alone", async () => {
+    const { tabs } = stubBrowserTabs({ url: "https://www.target.com/cart" }, { url: ORDERS });
+    await showRetailerPage(GATED);
+    expect(tabs.create).toHaveBeenCalledWith({ url: GATED, active: true });
+    expect(tabs.update).not.toHaveBeenCalled();
+  });
+
+  it("leaves a tab alone that a scrape is using", async () => {
+    const { tabs } = stubBrowserTabs({ url: ORDERS });
+    await openRetailerTab(ORDERS);
+    await showRetailerPage(ORDERS);
+    expect(tabs.create).toHaveBeenCalledWith({ url: ORDERS, active: true });
+    expect(tabs.update).not.toHaveBeenCalled();
+  });
+
+  it("leaves its tab free for the next scrape to reuse", async () => {
+    const { open } = stubBrowserTabs();
+    await showRetailerPage(GATED);
+    await expect(openRetailerTab(ORDERS)).resolves.toEqual({ tabId: open[0]!.id, weOpenedTab: false });
+  });
+});
+
 describe("closeRetailerTab", () => {
   /** Stub a window (id 3) holding the given tab ids. */
   function stubWindow(tabIds: number[]) {
@@ -133,19 +331,25 @@ describe("closeRetailerTab", () => {
 
   it("closes the tab when its window has other tabs", async () => {
     const remove = stubWindow([7, 8]);
-    await closeRetailerTab(7);
+    await closeRetailerTab(7, true);
     expect(remove).toHaveBeenCalledWith(7);
   });
 
   it("leaves the tab open when it's the last in its window (closing it would close the window)", async () => {
     const remove = stubWindow([7]);
-    await closeRetailerTab(7);
+    await closeRetailerTab(7, true);
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("leaves a tab the scrape reused open", async () => {
+    const remove = stubWindow([7, 8]);
+    await closeRetailerTab(7, false);
     expect(remove).not.toHaveBeenCalled();
   });
 
   it("doesn't throw when the tab is already gone", async () => {
     stubWindow([8]);
-    await expect(closeRetailerTab(7)).resolves.toBeUndefined();
+    await expect(closeRetailerTab(7, true)).resolves.toBeUndefined();
   });
 });
 

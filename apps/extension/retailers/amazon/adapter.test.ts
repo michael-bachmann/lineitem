@@ -195,6 +195,13 @@ describe("amazonAdapter.scrapeMatchedOrders", () => {
     await expect(
       amazonAdapter.scrapeMatchedOrders([c], { signal: AbortSignal.abort() }),
     ).rejects.toThrow();
-    expect(closeRetailerTab).toHaveBeenCalledWith(1); // finally-block cleanup ran
+    expect(closeRetailerTab).toHaveBeenCalledWith(1, true); // finally-block cleanup ran
+  });
+
+  it("releases a reused tab when the scrape ends, so a later one can use it", async () => {
+    openRetailerTab.mockResolvedValue({ tabId: 1, weOpenedTab: false });
+    queueResults({ pageKind: "login" });
+    await amazonAdapter.scrapeMatchedOrders([charge()]);
+    expect(closeRetailerTab).toHaveBeenCalledWith(1, false);
   });
 });

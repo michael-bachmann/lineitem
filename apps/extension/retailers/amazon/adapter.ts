@@ -111,9 +111,7 @@ export const amazonAdapter: RetailerAdapter = {
       console.info(`[amazon] detail scrape: ${matchedOrders.length} of ${totalOrders} orders OK, ${detailFailures.length} failed`);
       return { matched: matchedOrders, unmatched: allUnmatched };
     } finally {
-      if (weOpenedTab) {
-        void closeRetailerTab(tabId);
-      }
+      void closeRetailerTab(tabId, weOpenedTab);
     }
   },
 };
