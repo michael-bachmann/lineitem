@@ -217,6 +217,20 @@ describe("amazonAdapter.scrapeMatchedOrders", () => {
     expect(res.matched).toHaveLength(2);
   });
 
+  it("stops the list walk at the next page when cancelled during it", async () => {
+    const c = charge({ amountCents: 9999 }); // matches nothing, so the walk would go on
+    const ctrl = new AbortController();
+    let page = 0;
+    awaitPageResult.mockImplementation(async () => {
+      page += 1;
+      if (page === 2) ctrl.abort();
+      return { pageKind: "transactions", fingerprint: `p${page}`, hasNext: page < 5, transactions: [txRow("111-A")] };
+    });
+
+    await expect(amazonAdapter.scrapeMatchedOrders([c], { signal: ctrl.signal })).rejects.toThrow("aborted");
+    expect(page).toBe(2);
+  });
+
   it("aborts mid-walk on an aborted signal and still cleans up the tab", async () => {
     const c = charge();
     queueResults({
