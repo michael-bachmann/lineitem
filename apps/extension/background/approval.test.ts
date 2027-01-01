@@ -239,6 +239,54 @@ describe("approveTransaction — memo", () => {
   });
 });
 
+describe("existing memos", () => {
+  const item = (productId: string, title: string) => ({
+    productId, title, imageUrl: "", unitPriceCents: 1500, quantity: 1, refundedAmountCents: 0, allocatedCents: 1500,
+  });
+  const learn = (productId: string, categoryId: string) => {
+    const id = `fake-plan:amazon:${productId}`;
+    learnedStore.set(id, { id, planId: "fake-plan", categoryId });
+  };
+  const lastUpdate = () => vi.mocked(updateTransaction).mock.lastCall![2];
+
+  it("approveTransaction keeps a memo the user wrote", async () => {
+    allocatedStore.set("txn-1", makeTx({ memo: "Birthday present", items: [item("A", "Apple")] }));
+
+    await approveTransaction("txn-1", [{ productId: "A", categoryId: "cat-gifts" }]);
+
+    expect(lastUpdate()).toStrictEqual({ category_id: "cat-gifts", approved: true });
+  });
+
+  it("approveBatch keeps a memo the user wrote", async () => {
+    learn("A", "cat-gifts");
+    allocatedStore.set("txn-1", makeTx({ memo: "Birthday present", items: [item("A", "Apple")] }));
+
+    await approveBatch(["txn-1"]);
+
+    expect(lastUpdate()).toStrictEqual({ category_id: "cat-gifts", approved: true });
+  });
+
+  it.each([null, ""])("writes the item list when the memo is %j", async (memo) => {
+    allocatedStore.set("txn-1", makeTx({ memo, items: [item("A", "Apple")] }));
+
+    await approveTransaction("txn-1", [{ productId: "A", categoryId: "cat-gifts" }]);
+
+    expect(lastUpdate()).toStrictEqual({ category_id: "cat-gifts", approved: true, memo: "Apple" });
+  });
+
+  it("leaves the parent memo alone on a split", async () => {
+    allocatedStore.set("txn-1", makeTx({ items: [item("A", "Apple"), item("B", "Bread")] }));
+
+    await approveTransaction("txn-1", [
+      { productId: "A", categoryId: "cat-gifts" },
+      { productId: "B", categoryId: "cat-groceries" },
+    ]);
+
+    expect(lastUpdate()).not.toHaveProperty("memo");
+    expect(lastUpdate().subtransactions?.map((s) => s.memo)).toEqual(["Apple", "Bread"]);
+  });
+});
+
 describe("learnFromApproval writes both stores", () => {
   it("writes a LearnedProduct cache row and a ProductEmbedding pool row per item", async () => {
     const tx: AllocatedTransaction = {

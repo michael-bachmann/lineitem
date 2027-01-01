@@ -215,7 +215,7 @@ export async function approveTransaction(
       ? {
           category_id: items[0]!.categoryId,
           approved: true,
-          memo: buildMemo(tx.items.map((it) => it.title)),
+          ...(tx.memo ? {} : { memo: buildMemo(tx.items.map((it) => it.title)) }),
         }
       : { subtransactions: buildSubtransactions(tx, items), approved: true };
 

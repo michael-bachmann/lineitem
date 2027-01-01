@@ -95,6 +95,8 @@ export interface YnabTransaction {
   category_id: string | null;
   /** Category display name, or null if uncategorized. */
   category_name: string | null;
+  /** The transaction's memo, or null if it has none. */
+  memo?: string | null;
   /** Whether the user has approved this transaction in YNAB. */
   approved: boolean;
   /** Existing split subtransactions, if any. */
@@ -339,6 +341,8 @@ export interface AllocatedTransaction {
   /** YNAB charge total in cents. */
   amountCents: number;
   isRefund: boolean;
+  /** The YNAB memo as of the last sync. Approving keeps one that isn't empty. */
+  memo?: string | null;
   /** Sum of item.allocatedCents equals amountCents exactly. */
   items: AllocatedItem[];
 }

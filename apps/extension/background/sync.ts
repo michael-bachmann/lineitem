@@ -72,9 +72,16 @@ async function performSyncInner(): Promise<SyncResult> {
     );
 
     // 3. PERSIST the allocations (atomic batch), then 4. CLASSIFY them into
-    //    matched queue entries.
+    //    matched queue entries. Cached rows are written back too, so every row
+    //    holds the memo YNAB has now and approving can keep one the user wrote.
     const allocated = outcomes.flatMap((o) => o.allocated);
-    await putAllocatedTransactions(allocated);
+    const cached = fastPath.flatMap((e) =>
+      e.matchStatus.status === "matched" ? [e.matchStatus.order] : [],
+    );
+    const memoById = new Map(charges.map(({ tx }) => [tx.id, tx.memo]));
+    await putAllocatedTransactions(
+      [...cached, ...allocated].map((at) => ({ ...at, memo: memoById.get(at.ynabTransactionId) })),
+    );
     const matchedEntries = await classifyAllocations(allocated, entryById, settings.planId);
 
     // 5. QUEUE: cached fast-path + freshly-matched + everything that didn't
