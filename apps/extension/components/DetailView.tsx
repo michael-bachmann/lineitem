@@ -155,7 +155,7 @@ export default function DetailView({ entry, categories, hasNext, onBack, onAppro
           const item = classifiedItems[i]!;
           return (
             <ItemCard
-              key={item.productId}
+              key={i}
               title={item.title}
               imageUrl={item.imageUrl}
               unitPriceCents={item.unitPriceCents}

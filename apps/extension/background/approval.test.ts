@@ -210,6 +210,53 @@ describe("buildSubtransactions", () => {
   });
 });
 
+describe("the same product on two lines", () => {
+  const line = (productId: string, title: string, cents: number) => ({
+    productId, title, imageUrl: "", unitPriceCents: cents, quantity: 1, refundedAmountCents: 0, allocatedCents: cents,
+  });
+  const batteries = makeTx({
+    amountCents: 3000,
+    items: [line("B01", "Batteries", 1000), line("B01", "Batteries", 2000)],
+  });
+
+  it("gives each line the category chosen for it", () => {
+    expect(
+      buildSubtransactions(batteries, [
+        { productId: "B01", categoryId: "cat-gifts" },
+        { productId: "B01", categoryId: "cat-household" },
+      ]),
+    ).toEqual([
+      { amount: -10000, category_id: "cat-gifts", memo: "Batteries" },
+      { amount: -20000, category_id: "cat-household", memo: "Batteries" },
+    ]);
+  });
+
+  it("learns one category and one embedding, without evicting an extra row", async () => {
+    // A full category: one new product should push out exactly one old row.
+    for (let i = 0; i < 50; i++) {
+      const id = `fake-plan:amazon:seed${i}`;
+      embeddingStore.set(id, {
+        id,
+        planId: "fake-plan",
+        categoryId: "cat-household",
+        title: `seed${i}`,
+        embedding: new Float32Array(384),
+        lastSeen: `2026-01-${String(i + 1).padStart(2, "0")}T00:00:00Z`,
+      });
+    }
+    allocatedStore.set("txn-1", batteries);
+
+    await approveTransaction("txn-1", [
+      { productId: "B01", categoryId: "cat-gifts" },
+      { productId: "B01", categoryId: "cat-household" },
+    ]);
+
+    expect(learnedStore.get("fake-plan:amazon:B01")?.categoryId).toBe("cat-household");
+    expect(embeddingStore.get("fake-plan:amazon:B01")?.categoryId).toBe("cat-household");
+    expect(embeddingStore.size).toBe(50);
+  });
+});
+
 describe("approveTransaction — memo", () => {
   it("writes an item-list memo even when every item shares one category (no subtransactions)", async () => {
     const tx: AllocatedTransaction = {

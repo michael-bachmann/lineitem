@@ -223,7 +223,8 @@ export interface BackfillRetailerProgress {
 /**
  * The user's category choice for one item in a transaction. Slimmer than
  * the scraped item: price, quantity, title, and allocatedCents all come
- * from the persisted AllocatedTransaction (joined by productId server-side).
+ * from the persisted AllocatedTransaction (joined by productId server-side,
+ * in line order when a product is on more than one line).
  */
 export interface ApprovalItem {
   productId: string;

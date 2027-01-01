@@ -76,6 +76,24 @@ function render(items: ClassifiedItem[], onApprove: OnApprove) {
 }
 
 describe("DetailView — approve", () => {
+  it("sends each line's own category when a product is on two lines", async () => {
+    const consoleError = vi.spyOn(console, "error");
+    const onApprove = vi.fn<OnApprove>(async () => {});
+    const { approve } = render(
+      [item({ suggestedCategoryId: "cat-gifts" }), item({ suggestedCategoryId: "cat-household" })],
+      onApprove,
+    );
+
+    await approve();
+
+    expect(onApprove).toHaveBeenCalledWith("tx-1", [
+      { productId: "A", categoryId: "cat-gifts" },
+      { productId: "A", categoryId: "cat-household" },
+    ]);
+    // React warns when two cards share a key.
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
   it("shows why an approval failed", async () => {
     const { container, approve } = render([item()], async () => {
       throw new Error("Couldn't refresh your YNAB connection. Try again in a few minutes.");
